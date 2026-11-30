@@ -301,6 +301,21 @@ fn codex_can_classify_when_selected_on_the_command_line() {
 }
 
 #[test]
+fn codex_can_classify_with_a_relative_tmpdir() {
+    let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
+    repo.use_fake_codex();
+    let data = envelope(
+        repo.classify_command("codex")
+            .env("TMPDIR", ".")
+            .output()
+            .unwrap(),
+    )["data"]
+        .clone();
+    assert_eq!(data["tier"], "low", "{data}");
+    assert_eq!(data["record"]["provider"], "codex");
+}
+
+#[test]
 fn provider_and_model_use_command_repository_and_policy_precedence() {
     let codex_policy = "provider='codex'\nmodel='policy-codex'";
     let claude_policy = "provider='claude'\nmodel='policy-claude'";

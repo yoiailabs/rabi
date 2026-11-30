@@ -13,6 +13,8 @@ pub(crate) struct Boundary {
 impl Boundary {
     pub fn new() -> Result<Self> {
         let path = std::env::temp_dir().join(format!("rabi-task-agent-{}", uuid::Uuid::new_v4()));
+        let path = std::path::absolute(path)
+            .map_err(|_| Error::msg("Cannot resolve task agent temporary directory"))?;
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)

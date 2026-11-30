@@ -18,15 +18,15 @@ Check the binary selected on PATH with `rabi --version` and `rabi help --json`.
 
 rabi v7 accepts only `[hooks]` in `.rabi.toml`. Once you add any section below,
 every v7 command that loads repository configuration fails in that checkout
-with an `unknown field` error before it can run. Upgrade to v8 or invoke a v8
-binary explicitly. No v7 release will change this behavior. Commands that
+with an `unknown field` error before it can run. Upgrade to a v8 release that
+supports the section or invoke a compatible binary explicitly. Commands that
 bypass repository configuration, including `rabi --version`, still run.
 
 | New section | Migration |
 |---|---|
 | `[precheck]` | Upgrade before adding committed pre-publication commands. Have a maintainer establish them on the base first; task publication refuses changed declarations |
 | `[review]` | Upgrade before setting reviewer provider/model preferences in primary |
-| `[classifier]` | Upgrade before setting classifier provider/model preferences in primary |
+| `[classifier]` | Requires rabi v8.2.4 or later. Older v8 releases reject this section as an unknown field |
 | `[factory]` | Upgrade before setting fix-budget, CI timeout or approval timeout in primary |
 | `[env]` | Upgrade before declaring trusted run/exec PATH prefixes or variables in primary; never store secrets |
 

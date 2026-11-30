@@ -67,6 +67,7 @@ struct Temporary(PathBuf);
 impl Temporary {
     fn new() -> Result<Self, Failure> {
         let path = std::env::temp_dir().join(format!("rabi-classifier-{}", uuid::Uuid::new_v4()));
+        let path = std::path::absolute(path).map_err(|_| "classifier:temporary-directory")?;
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
