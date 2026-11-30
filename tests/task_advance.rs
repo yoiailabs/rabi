@@ -62,7 +62,10 @@ case "$1 $2" in
       repos/fixture/project/pulls/7)
         draft=true; [ ! -f "$RABI_ADVANCE_FIXTURE/ready" ] || draft=false
         merged=false; merge_commit=null; state=open
-        if [ -f "$RABI_ADVANCE_FIXTURE/merged" ]; then merged=true; merge_commit='"3333333333333333333333333333333333333333"'; state=closed; fi
+        if [ -f "$RABI_ADVANCE_FIXTURE/merged" ]; then
+          merged=true; merge_commit='"3333333333333333333333333333333333333333"'; state=closed
+          if [ -f "$RABI_ADVANCE_FIXTURE/merge-commit" ]; then merge_commit="\"$(cat "$RABI_ADVANCE_FIXTURE/merge-commit")\""; fi
+        fi
         mergeable=true; mergeable_state=clean
         if [ -f "$RABI_ADVANCE_FIXTURE/conflict" ]; then mergeable=false; mergeable_state=dirty; fi
         head_repo=fixture/project
@@ -2561,6 +2564,82 @@ fn task_merge_reconciles_already_merged_without_merge_call_or_live_workspace() {
             "{trace}"
         );
     }
+}
+
+#[test]
+fn merged_cleanup_retries_after_external_squash_merge_of_newer_head() {
+    let repo = Repo::new(&["test"], "", None);
+    let published = decode(repo.advance().arg("--wait").output().unwrap(), 10);
+    assert_eq!(published["data"]["state"]["name"], "awaiting_approval");
+    let pushed_head = repo.git(&["rev-parse", "topic"]);
+    assert_eq!(repo.view()["task"]["advance"]["pushedHead"], pushed_head);
+
+    let workspace = repo.workspace.to_str().unwrap();
+    let remote = repo.root.join("remote.git");
+    let remote = remote.to_str().unwrap();
+    fs::write(repo.workspace.join("extra"), "external work\n").unwrap();
+    repo.git(&["-C", workspace, "add", "extra"]);
+    repo.git(&["-C", workspace, "commit", "-m", "External work"]);
+    let merged_head = repo.git(&["rev-parse", "topic"]);
+    assert_ne!(merged_head, pushed_head);
+    repo.git(&["push", remote, "topic"]);
+    fs::write(repo.root.join("pr-head"), &merged_head).unwrap();
+
+    let base = repo.git(&["rev-parse", "main"]);
+    repo.git(&["merge", "--squash", "topic"]);
+    repo.git(&["commit", "-m", "Squash merge"]);
+    let squash = repo.git(&["rev-parse", "main"]);
+    assert_eq!(repo.git(&["merge-base", "topic", "main"]), base);
+    assert_eq!(
+        repo.git(&["rev-parse", "main^{tree}"]),
+        repo.git(&["rev-parse", "topic^{tree}"])
+    );
+    repo.git(&["push", remote, "main", ":topic"]);
+    assert!(repo
+        .git(&["ls-remote", remote, "refs/heads/topic"])
+        .is_empty());
+    assert!(repo
+        .git(&["for-each-ref", "--format=%(upstream)", "refs/heads/topic"])
+        .is_empty());
+    fs::write(repo.root.join("merge-commit"), &squash).unwrap();
+    fs::write(repo.root.join("merged"), "").unwrap();
+
+    let reconciled = decode(
+        repo.command(&["task", "merge", &repo.task, "--json"])
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(reconciled["data"]["taskRecorded"], true);
+    let view = repo.view();
+    let receipt = &view["task"]["advance"];
+    assert_eq!(receipt["pushedHead"], pushed_head);
+    assert_eq!(receipt["mergedHeadSha"], merged_head);
+    assert_eq!(receipt["mergeCommitSha"], squash);
+
+    repo.git(&[
+        "-C",
+        workspace,
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Local work",
+    ]);
+    let local_head = repo.git(&["rev-parse", "topic"]);
+    let kept = decode(repo.advance().output().unwrap(), 0);
+    assert_eq!(kept["data"]["cleanup"]["outcome"], "kept");
+    assert_eq!(kept["data"]["cleanup"]["reason"], "unpushed");
+    assert!(repo.workspace.is_dir());
+    assert_eq!(repo.git(&["rev-parse", "topic"]), local_head);
+    repo.git(&["-C", workspace, "reset", "--keep", &merged_head]);
+
+    let retried = decode(repo.advance().output().unwrap(), 0);
+    assert_eq!(
+        retried["data"]["cleanup"]["outcome"], "removed",
+        "{retried}"
+    );
+    assert!(!repo.workspace.exists());
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/topic"]), merged_head);
 }
 
 #[test]

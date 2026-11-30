@@ -115,7 +115,7 @@ Advance writes only pending `rabi/approval` statuses, once per head, with saniti
 
 Every advance merge reruns the full preflight with the earned pass bound by its `review_passed` event and record digest, plus a valid classification record. Standalone merge requires the same earned-pass binding unless `--external-review` is supplied; a bare local review record cannot satisfy the review gate. Failures block with the preflight reason, without a retry loop. The merge write uses `--match-head-commit` and the configured method. Remote branch deletion is permitted only by `[merge] delete-branch = true` (default false).
 
-After merge, cleanup uses existing remove checks and trusted pre-remove hooks without force permissions. Only the recorded linked task workspace can be removed; dirty, stashed, unpushed, primary, mismatched or unverifiable checkouts are retained with reasons. Checks run again after hooks. Ignored files follow ordinary remove behavior. Local branches, task history, review and classification records are retained. Cleanup failure does not reverse a verified merge.
+After merge, cleanup uses existing remove checks and trusted pre-remove hooks without force permissions. Cleanup requires the recorded linked workspace to be on the task branch with HEAD exactly matching the PR head verified as merged by GitHub. The same branch and head checks apply to a stale Git registration for a missing checkout. Dirty, stashed, unpushed, primary, mismatched or unverifiable checkouts are retained with reasons. Checks run again after hooks. Ignored files follow ordinary remove behavior. Local branches, task history, review and classification records are retained. Cleanup failure does not reverse a verified merge.
 
 ## Task reporting
 

@@ -40,11 +40,9 @@ fn safe(workspace: &Path, task: &Task) -> Result<()> {
         return Err(refusal("stash"));
     }
     let head = super::commit(workspace, "HEAD")?;
-    // Publication and the fresh merge receipt independently bind this exact
-    // tip. New local commits cannot be hidden by an absent/stale upstream.
-    if task.advance.pushed_head.as_deref() != Some(&head)
-        || task.advance.merged_head_sha.as_deref() != Some(&head)
-    {
+    // The verified PR head identifies the exact tip included in the merge,
+    // including squash merges and heads pushed outside rabi.
+    if task.advance.merged_head_sha.as_deref() != Some(&head) {
         return Err(refusal("unpushed"));
     }
     if crate::git::current_branch(workspace)? != task.branch {
@@ -68,7 +66,6 @@ fn safe_missing(root: &Path, path: &Path, task: &Task) -> Result<()> {
     {
         if tree.branch.as_deref() != Some(&task.branch)
             || tree.head.is_none()
-            || tree.head != task.advance.pushed_head
             || tree.head != task.advance.merged_head_sha
         {
             return Err(refusal("workspace_changed"));
@@ -159,7 +156,7 @@ pub(crate) fn execute(root: &Path, task: &Task) -> Result<CleanupReport> {
         Err(error) => return Ok(failure(&error.error)),
     };
     // Remove rechecks dirty files, submodules, HEAD and branch after trusted
-    // hooks. This additional callback also rechecks stashes and publication.
+    // hooks. This additional callback also rechecks stashes and the merged head.
     let result = worktree::commit_remove_checked(
         &context,
         plan,
@@ -346,13 +343,17 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_requires_exact_merge_and_publication_receipts() {
-        for receipt in ["merge", "publish"] {
+    fn cleanup_requires_exact_merge_receipt_even_when_pushed_head_matches() {
+        for has_receipt in [true, false] {
             let mut fixture = Fixture::new();
-            if receipt == "merge" {
+            git(
+                &fixture.workspace,
+                &["commit", "--allow-empty", "-m", "Local work"],
+            );
+            fixture.task.advance.pushed_head =
+                Some(git(&fixture.workspace, &["rev-parse", "HEAD"]));
+            if !has_receipt {
                 fixture.task.advance.merged_head_sha = None;
-            } else {
-                fixture.task.advance.pushed_head = None;
             }
             assert_eq!(
                 execute(&fixture.root, &fixture.task).unwrap().reason,
@@ -363,10 +364,28 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_accepts_merge_receipt_without_publication_receipt() {
+        let mut fixture = Fixture::new();
+        fixture.task.advance.pushed_head = None;
+        assert_eq!(
+            execute(&fixture.root, &fixture.task).unwrap().outcome,
+            "removed"
+        );
+        assert!(!fixture.workspace.exists());
+        assert!(crate::git::reference_exists(&fixture.root, "refs/heads/topic").unwrap());
+    }
+
+    #[test]
     fn cleanup_rechecks_hook_changes() {
         const FLAG: &str = "RABI_TEST_CLEANUP_HOOK";
         if let Ok(mode) = std::env::var(FLAG) {
-            let fixture = Fixture::new();
+            let mut fixture = Fixture::new();
+            git(
+                &fixture.workspace,
+                &["commit", "--allow-empty", "-m", "Merged work"],
+            );
+            fixture.task.advance.merged_head_sha =
+                Some(git(&fixture.workspace, &["rev-parse", "HEAD"]));
             let command = match mode.as_str() {
                 "dirty" | "subdirectory" => "printf retained > hook-work",
                 "stash" => "printf retained > hook-work; git stash push --include-untracked",
@@ -431,8 +450,20 @@ mod tests {
 
     #[test]
     fn cleanup_removes_only_stale_registration_and_record_when_directory_is_missing() {
-        let fixture = Fixture::new();
+        let mut fixture = Fixture::new();
+        git(
+            &fixture.workspace,
+            &["commit", "--allow-empty", "-m", "Merged work"],
+        );
+        let merged_head = git(&fixture.workspace, &["rev-parse", "HEAD"]);
         fs::remove_dir_all(&fixture.workspace).unwrap();
+        fixture.task.advance.merged_head_sha = None;
+        assert_eq!(
+            execute(&fixture.root, &fixture.task).unwrap().outcome,
+            "kept"
+        );
+        assert!(crate::metadata::records_path(&fixture.root, &fixture.workspace).unwrap());
+        fixture.task.advance.merged_head_sha = Some(merged_head);
         assert_eq!(
             execute(&fixture.root, &fixture.task).unwrap().reason,
             "stale_workspace_record_removed"
