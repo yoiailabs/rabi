@@ -724,7 +724,7 @@ fn reviewer_exit_records_stderr_in_the_blocked_event() {
 }
 
 #[test]
-fn reviewer_auth_failure_on_stdout_is_recorded_and_explained_in_text() {
+fn reviewer_auth_failure_is_recorded_and_explained_in_text() {
     for (provider, command) in [("claude", "review"), ("codex", "advance")] {
         let repo = Repo::new(
             &["test"],
@@ -753,6 +753,7 @@ fn reviewer_auth_failure_on_stdout_is_recorded_and_explained_in_text() {
         test_support::write_executable(
             repo.root.join("bin").join(provider),
             r#"#!/bin/sh
+if [ "$1" = exec ]; then exec >&2; fi
 cat
 git show --format= HEAD
 printf 'Failed while processing input: %s\n' "$(tail -n 1 change.txt)"
@@ -797,7 +798,15 @@ fn reviewer_stderr_tail_is_bounded_sanitized_and_preferred_to_stdout() {
     .unwrap();
     test_support::write_executable(
         repo.root.join("bin/claude"),
-        "#!/bin/sh\ncat \"$RABI_REVIEW_FIXTURE/stderr-fixture\" >&2\nprintf 'not logged in\\n'\nexit 8\n",
+        r#"#!/bin/sh
+if [ -d /proc/self/fd ]; then test -p /proc/self/fd/2 || exit 97; fi
+exec 3>&2
+dd if=/dev/zero bs=65536 count=16 >&3 2>/dev/null || exit 98
+printf '\n' >&2
+cat "$RABI_REVIEW_FIXTURE/stderr-fixture" >&2
+printf 'not logged in\n'
+exit 8
+"#,
     )
     .unwrap();
 
@@ -871,6 +880,7 @@ fn codex_reviewer_error_can_use_the_answer_file() {
     test_support::write_executable(
         repo.root.join("bin/codex"),
         r#"#!/bin/sh
+printf 'Not logged in\n'
 while [ "$#" -gt 1 ]; do
   if [ "$1" = --output-last-message ]; then
     printf 'Answer-file diagnostic\n' > "$2"

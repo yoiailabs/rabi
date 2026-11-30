@@ -3,12 +3,12 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::boundary::{Boundary, Process, Signals};
 use super::implement::Provider;
-use super::provider_failure::{self, Failure, Input, Output};
+use super::provider_failure::{self, Answer, Failure, Input, Stderr};
 
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ANSWER_BYTES: u64 = 64 * 1024;
@@ -112,16 +112,19 @@ pub(super) fn run(
     let answer = boundary.path().join("answer.json");
     let mut command = command(provider, &binary, workspace, &answer, model);
     command.stdin(File::open(stdin).map_err(|_| "review:prompt-read")?);
-    let (stdout_path, fallback_answer) = match provider {
-        Provider::Codex => (boundary.path().join("stdout.txt"), Some(answer.as_path())),
-        Provider::Claude => (answer.clone(), None),
+    let captured_answer = match provider {
+        Provider::Codex => {
+            command.stdout(Stdio::null());
+            None
+        }
+        Provider::Claude => {
+            let (file, stdout) =
+                provider_failure::capture_answer(&answer).map_err(|_| "review:answer-write")?;
+            command.stdout(stdout);
+            Some(file)
+        }
     };
-    let (stdout, child_stdout) =
-        provider_failure::capture(&stdout_path).map_err(|_| "review:answer-write")?;
-    let (stderr, child_stderr) = provider_failure::capture(&boundary.path().join("stderr.txt"))
-        .map_err(|_| "review:stderr-write")?;
-    command.stdout(child_stdout).stderr(child_stderr);
-    let output = Output { stderr, stdout };
+    command.stderr(Stdio::piped());
     boundary.prepare(&mut command);
     // A read-only git command may invoke configured external programs. Keep the
     // reviewer on disposable local metadata, without global hooks or drivers.
@@ -135,11 +138,12 @@ pub(super) fn run(
         .env("GIT_CONFIG_PARAMETERS", parameters)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    let process = Process(
+    let mut process = Process(
         command
             .spawn()
             .map_err(|error| Failure::launch("review:launch-failed", error, workspace))?,
     );
+    let mut stderr = Stderr::attach(&mut process).map_err(|_| "review:stderr-write")?;
     let timeout = std::env::var("RABI_TEST_REVIEW_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -154,12 +158,16 @@ pub(super) fn run(
         }
         if started.elapsed() >= timeout {
             drop(process);
-            return Err(output.timed_out("review:timeout", input, workspace));
+            return Err(stderr.timed_out("review:timeout", input, workspace));
         }
+        stderr.drain().map_err(|_| "review:stderr-read")?;
         if let Some(code) = process.exit_code().map_err(|_| "review:wait-failed")? {
             if code != 0 {
                 drop(process);
-                return Err(output.exited(
+                let fallback_answer = captured_answer
+                    .as_ref()
+                    .map_or(Answer::Codex(&answer), Answer::Captured);
+                return Err(stderr.exited(
                     "review:non-zero-exit",
                     "review:auth-failed",
                     code,

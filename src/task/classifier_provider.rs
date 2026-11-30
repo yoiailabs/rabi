@@ -3,11 +3,11 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::boundary::{Boundary, Process, Signals};
-use super::provider_failure::{self, Failure, Input, Output};
-use std::time::{Duration, Instant};
+use super::provider_failure::{self, Answer, Failure, Input, Stderr};
 
 use serde::{Deserialize, Serialize};
 
@@ -121,22 +121,20 @@ pub(super) fn run(
     let mut command = command(provider, &binary, &temporary.0, model);
     command.stdin(File::open(input).map_err(|_| "classifier:prompt-read")?);
     let answer = temporary.0.join("answer.json");
-    let (stdout, child_stdout) =
-        provider_failure::capture(&answer).map_err(|_| "classifier:answer-write")?;
-    let (stderr, child_stderr) = provider_failure::capture(&boundary.path().join("stderr.txt"))
-        .map_err(|_| "classifier:stderr-write")?;
-    command.stdout(child_stdout).stderr(child_stderr);
-    let output = Output { stderr, stdout };
+    let (answer_file, stdout) =
+        provider_failure::capture_answer(&answer).map_err(|_| "classifier:answer-write")?;
+    command.stdout(stdout).stderr(Stdio::piped());
     let diagnostic_input = Input {
         prompt,
         ..Input::default()
     };
     boundary.prepare(&mut command);
-    let process = Process(
+    let mut process = Process(
         command
             .spawn()
             .map_err(|error| Failure::launch("classifier:launch-failed", error, workspace))?,
     );
+    let mut stderr = Stderr::attach(&mut process).map_err(|_| "classifier:stderr-write")?;
     // Test-only override can shorten the deadline, never extend it or disable it.
     let timeout = std::env::var("RABI_TEST_CLASSIFIER_TIMEOUT_MS")
         .ok()
@@ -152,16 +150,17 @@ pub(super) fn run(
         }
         if started.elapsed() >= timeout {
             drop(process);
-            return Err(output.timed_out("classifier:timeout", diagnostic_input, workspace));
+            return Err(stderr.timed_out("classifier:timeout", diagnostic_input, workspace));
         }
+        stderr.drain().map_err(|_| "classifier:stderr-read")?;
         if let Some(code) = process.exit_code().map_err(|_| "classifier:wait-failed")? {
             if code != 0 {
                 drop(process);
-                return Err(output.exited(
+                return Err(stderr.exited(
                     "classifier:non-zero-exit",
                     "classifier:auth-failed",
                     code,
-                    None,
+                    Answer::Captured(&answer_file),
                     diagnostic_input,
                     workspace,
                 ));

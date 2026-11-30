@@ -1,15 +1,19 @@
 //! Bounded diagnostics shared by non-interactive task providers.
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ChildStderr, Stdio};
 
 use serde::{Deserialize, Serialize};
 
+use super::boundary::{self, Process};
 use super::publish::{private_key_header, redact_private_keys, sanitized_text, strip_ansi, tail};
 
-const READ_BYTES: u64 = 4096;
+const READ_BYTES: usize = 4096;
+const TAIL_BYTES: usize = READ_BYTES + 1;
+const DRAIN_BUDGET: usize = 64 * 1024;
 const DETAIL_BYTES: usize = 500;
 
 #[derive(Debug)]
@@ -72,8 +76,8 @@ impl Diagnostic {
     }
 }
 
-/// Keep a read handle so that the child cannot substitute another path for a stream.
-pub(super) fn capture(path: &Path) -> io::Result<(File, Stdio)> {
+/// Keep a read handle so that the child cannot substitute another path for stdout.
+pub(super) fn capture_answer(path: &Path) -> io::Result<(File, Stdio)> {
     let log = OpenOptions::new()
         .read(true)
         .write(true)
@@ -84,9 +88,23 @@ pub(super) fn capture(path: &Path) -> io::Result<(File, Stdio)> {
     Ok((log, child))
 }
 
-pub(super) struct Output {
-    pub stderr: File,
-    pub stdout: File,
+pub(super) struct Stderr {
+    pipe: ChildStderr,
+    tail: VecDeque<u8>,
+}
+
+pub(super) enum Answer<'a> {
+    Captured(&'a File),
+    Codex(&'a Path),
+}
+
+impl Answer<'_> {
+    fn read_tail(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Captured(file) => read_tail(file).ok().flatten(),
+            Self::Codex(path) => read_answer_tail(path),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -97,30 +115,55 @@ pub(super) struct Input<'a> {
     pub diff: &'a str,
 }
 
-impl Output {
-    /// Call after killing and reaping the process group so its logs are stable.
+impl Stderr {
+    pub fn attach(process: &mut Process) -> io::Result<Self> {
+        let pipe = process.0.stderr.take().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Missing provider stderr pipe")
+        })?;
+        boundary::nonblocking(&pipe)?;
+        Ok(Self {
+            pipe,
+            tail: VecDeque::with_capacity(TAIL_BYTES),
+        })
+    }
+
+    pub fn drain(&mut self) -> io::Result<()> {
+        // Bound each poll so a noisy provider cannot starve deadline checks.
+        boundary::drain_pipe_tail(&mut self.pipe, &mut self.tail, TAIL_BYTES, DRAIN_BUDGET)
+    }
+
+    fn drain_pending(&mut self) -> io::Result<()> {
+        // An escaped descendant can keep the pipe open after group cleanup.
+        // Read only the bytes already buffered, without waiting for EOF.
+        let pending = boundary::pending_pipe_bytes(&self.pipe)?;
+        boundary::drain_pipe_tail(&mut self.pipe, &mut self.tail, TAIL_BYTES, pending)
+    }
+
+    // An overlong single line yields Some(empty) so stderr still takes precedence.
+    fn bytes(&mut self) -> Option<&[u8]> {
+        let bytes = self.tail.make_contiguous();
+        let start = first_complete_line(bytes, bytes.len() > READ_BYTES);
+        (!bytes.is_empty()).then_some(&bytes[start..])
+    }
+
+    /// Call after killing and reaping the process group.
     pub fn exited(
-        &self,
+        mut self,
         code: &'static str,
         auth_code: &'static str,
         exit_code: i32,
-        answer: Option<&Path>,
+        answer: Answer<'_>,
         input: Input<'_>,
         workspace: &Path,
     ) -> Failure {
-        let diagnostic = read_tail(&self.stderr).ok().and_then(|stderr| {
-            if let Some(bytes) = stderr {
-                return detail(&bytes, input, workspace);
-            }
-            read_tail(&self.stdout)
-                .ok()
-                .flatten()
-                .and_then(|bytes| detail(&bytes, input, workspace))
-                .or_else(|| {
-                    let bytes = read_answer_tail(answer?)?;
-                    detail(&bytes, input, workspace)
-                })
-        });
+        let drained = self.drain_pending().is_ok();
+        let diagnostic = match self.bytes() {
+            Some(bytes) => detail(bytes, input, workspace),
+            None if drained => answer
+                .read_tail()
+                .and_then(|bytes| detail(&bytes, input, workspace)),
+            None => None,
+        };
         let (detail, auth) = diagnostic.unzip();
         Failure::diagnosed(
             if auth == Some(true) { auth_code } else { code },
@@ -129,36 +172,37 @@ impl Output {
         )
     }
 
-    pub fn timed_out(&self, code: &'static str, input: Input<'_>, workspace: &Path) -> Failure {
-        let detail = read_tail(&self.stderr)
-            .ok()
-            .flatten()
-            .and_then(|bytes| detail(&bytes, input, workspace).map(|(text, _)| text));
+    pub fn timed_out(mut self, code: &'static str, input: Input<'_>, workspace: &Path) -> Failure {
+        let _ = self.drain_pending();
+        let detail = self
+            .bytes()
+            .and_then(|bytes| detail(bytes, input, workspace).map(|(text, _)| text));
         Failure::diagnosed(code, None, detail)
     }
 }
 
-// None means the stream was empty. An overlong single line yields Some(empty)
-// so that unusable stderr still takes precedence over stdout.
+fn first_complete_line(bytes: &[u8], clipped: bool) -> usize {
+    if !clipped {
+        return 0;
+    }
+    // A partial line could have lost its credential prefix or input marker.
+    // The preceding byte preserves exact line starts.
+    bytes
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map_or(bytes.len(), |position| position + 1)
+}
+
 fn read_tail(file: &File) -> io::Result<Option<Vec<u8>>> {
     let length = file.metadata()?.len();
     if length == 0 {
         return Ok(None);
     }
-    let tail_start = length.saturating_sub(READ_BYTES);
-    let offset = tail_start.saturating_sub(1);
+    let offset = length.saturating_sub(TAIL_BYTES as u64);
     let mut bytes = vec![0; (length - offset) as usize];
     file.read_exact_at(&mut bytes, offset)?;
-    if tail_start > 0 {
-        // Do not retain a line whose credential prefix or input marker could
-        // have been clipped. The preceding byte preserves exact line starts.
-        let first_line = bytes
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .map_or(bytes.len(), |position| position + 1);
-        bytes = bytes.split_off(first_line);
-    }
-    Ok(Some(bytes))
+    let start = first_complete_line(&bytes, bytes.len() > READ_BYTES);
+    Ok(Some(bytes.split_off(start)))
 }
 
 fn read_answer_tail(answer: &Path) -> Option<Vec<u8>> {
