@@ -4,9 +4,10 @@ use std::io::Read;
 use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::boundary::{Boundary, Process, Signals};
-use std::time::{Duration, Instant};
+use super::provider_failure::{self, Answer, Failure, Input, Stderr};
 
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +28,7 @@ impl Provider {
         }
     }
 
-    fn binary(self) -> &'static str {
+    pub(super) fn binary(self) -> &'static str {
         match self {
             Self::Claude => "claude",
         }
@@ -36,11 +37,9 @@ impl Provider {
 
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ANSWER_BYTES: u64 = 64 * 1024;
-type Failure = &'static str;
-
 struct Temporary(PathBuf);
 impl Temporary {
-    fn new() -> Result<Self, Failure> {
+    fn new() -> Result<Self, &'static str> {
         let path = std::env::temp_dir().join(format!("rabi-classifier-{}", uuid::Uuid::new_v4()));
         fs::DirBuilder::new()
             .mode(0o700)
@@ -91,7 +90,6 @@ fn command(provider: Provider, binary: &Path, temporary: &Path, model: Option<&s
         .current_dir(&cwd)
         .env("PWD", &cwd)
         .env_remove("OLDPWD")
-        .stderr(Stdio::null())
         .process_group(0);
     for key in [
         "RABI_REPO_PATH",
@@ -106,6 +104,7 @@ fn command(provider: Provider, binary: &Path, temporary: &Path, model: Option<&s
 
 pub(super) fn run(
     provider: Provider,
+    workspace: &Path,
     prompt: &str,
     model: Option<&str>,
 ) -> Result<String, Failure> {
@@ -122,9 +121,20 @@ pub(super) fn run(
     let mut command = command(provider, &binary, &temporary.0, model);
     command.stdin(File::open(input).map_err(|_| "classifier:prompt-read")?);
     let answer = temporary.0.join("answer.json");
-    command.stdout(File::create(&answer).map_err(|_| "classifier:answer-write")?);
+    let (answer_file, stdout) =
+        provider_failure::capture_answer(&answer).map_err(|_| "classifier:answer-write")?;
+    command.stdout(stdout).stderr(Stdio::piped());
+    let diagnostic_input = Input {
+        prompt,
+        ..Input::default()
+    };
     boundary.prepare(&mut command);
-    let process = Process(command.spawn().map_err(|_| "classifier:launch-failed")?);
+    let mut process = Process(
+        command
+            .spawn()
+            .map_err(|error| Failure::launch("classifier:launch-failed", error, workspace))?,
+    );
+    let mut stderr = Stderr::attach(&mut process).map_err(|_| "classifier:stderr-write")?;
     // Test-only override can shorten the deadline, never extend it or disable it.
     let timeout = std::env::var("RABI_TEST_CLASSIFIER_TIMEOUT_MS")
         .ok()
@@ -136,19 +146,29 @@ pub(super) fn run(
     let started = Instant::now();
     loop {
         if signals.interrupted() {
-            return Err("classifier:interrupted");
+            return Err("classifier:interrupted".into());
         }
         if started.elapsed() >= timeout {
-            return Err("classifier:timeout");
+            drop(process);
+            return Err(stderr.timed_out("classifier:timeout", diagnostic_input, workspace));
         }
-        if fs::metadata(&answer).is_ok_and(|metadata| metadata.len() > ANSWER_BYTES) {
-            return Err("classifier:answer-too-large");
-        }
+        stderr.drain().map_err(|_| "classifier:stderr-read")?;
         if let Some(code) = process.exit_code().map_err(|_| "classifier:wait-failed")? {
             if code != 0 {
-                return Err("classifier:non-zero-exit");
+                drop(process);
+                return Err(stderr.exited(
+                    "classifier:non-zero-exit",
+                    "classifier:auth-failed",
+                    code,
+                    Answer::Captured(&answer_file),
+                    diagnostic_input,
+                    workspace,
+                ));
             }
             break;
+        }
+        if fs::metadata(&answer).is_ok_and(|metadata| metadata.len() > ANSWER_BYTES) {
+            return Err("classifier:answer-too-large".into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -161,9 +181,9 @@ pub(super) fn run(
         .read_to_end(&mut bytes)
         .map_err(|_| "classifier:answer-read")?;
     if bytes.len() as u64 > ANSWER_BYTES {
-        return Err("classifier:answer-too-large");
+        return Err("classifier:answer-too-large".into());
     }
-    String::from_utf8(bytes).map_err(|_| "classifier:invalid-answer-encoding")
+    String::from_utf8(bytes).map_err(|_| "classifier:invalid-answer-encoding".into())
 }
 
 #[cfg(test)]

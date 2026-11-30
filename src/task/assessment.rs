@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::classifier_provider::{self, Provider};
 use super::policy::{Policy, Tier};
+use super::provider_failure::Diagnostic;
 use crate::error::{Error, Result};
 
 const DIFF_BYTES: usize = 400 * 1024;
@@ -28,6 +29,8 @@ pub(crate) struct Record {
     pub reasons: Vec<String>,
     pub uncertainty: String,
     pub provider: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_detail: Option<Diagnostic>,
     pub created_at: String,
 }
 
@@ -121,6 +124,7 @@ pub(crate) fn inspect(
         reasons: safeguards.reasons.clone(),
         uncertainty: "none".into(),
         provider: None,
+        failure_detail: None,
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
     if doc.is_none() {
@@ -139,20 +143,21 @@ pub(crate) fn inspect(
         args.splice(2..2, ["--binary", "--full-index"]);
         let bytes = super::read(root, &args)?;
         if bytes.len() > DIFF_BYTES {
-            Some(Err("classifier:diff-too-large"))
+            Some(Err("classifier:diff-too-large".into()))
         } else if let Ok(diff) = std::str::from_utf8(&bytes) {
             let provider = provider.or(policy.classifier.provider).unwrap_or_default();
             record.provider = Some(provider);
             Some(
                 classifier_provider::run(
                     provider,
+                    root,
                     &prompt(&doc, diff),
                     policy.classifier.model.as_deref(),
                 )
-                .and_then(|answer| parse(&answer)),
+                .and_then(|answer| parse(&answer).map_err(Into::into)),
             )
         } else {
-            Some(Err("classifier:diff-encoding"))
+            Some(Err("classifier:diff-encoding".into()))
         }
     } else {
         None
@@ -163,7 +168,10 @@ pub(crate) fn inspect(
             record.reasons = reasons;
             record.uncertainty = uncertainty;
         }
-        Some(Err(reason)) => record.reasons.push(reason.into()),
+        Some(Err(failure)) => {
+            record.reasons.push(failure.code.into());
+            record.failure_detail = failure.diagnostic;
+        }
         None => {}
     }
     save(root, &record)?;

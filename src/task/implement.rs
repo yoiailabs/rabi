@@ -30,7 +30,7 @@ impl Provider {
             )),
         }
     }
-    fn binary(self) -> &'static str {
+    pub(super) fn binary(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",

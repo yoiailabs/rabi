@@ -12,6 +12,7 @@ mod land;
 pub(crate) mod learning;
 mod policy;
 mod preflight;
+mod provider_failure;
 pub(crate) mod publish;
 pub(crate) mod review;
 mod reviewer_provider;
@@ -399,11 +400,16 @@ impl Report {
             );
             outln!(
                 "Classifier provider: {}",
-                match record.provider {
-                    Some(classifier_provider::Provider::Claude) => "claude",
-                    None => "none",
-                }
+                record
+                    .provider
+                    .map_or("none", classifier_provider::Provider::binary)
             );
+            if let Some((provider, failure)) = record.provider.zip(record.failure_detail.as_ref()) {
+                outln!(
+                    "Classifier failed: {}",
+                    visible_text(&failure.describe(provider.binary()))
+                );
+            }
             outln!("Uncertainty: {}", visible_text(&record.uncertainty));
             outln!("Recorded: {}", record.created_at);
         }

@@ -1,11 +1,60 @@
 //! Shared launch environment and lifetime for agents, not a same-user sandbox.
+use std::collections::VecDeque;
 use std::fs;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
+
+pub(super) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
+    // SAFETY: the pipe owns a live descriptor; fcntl only changes its status flags.
+    let flags = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn pending_pipe_bytes(pipe: &impl AsRawFd) -> io::Result<usize> {
+    let mut pending: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int through the valid pointer for this live pipe.
+    if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut pending) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pending.max(0) as usize)
+}
+
+pub(super) fn drain_pipe_tail(
+    pipe: &mut impl Read,
+    tail: &mut VecDeque<u8>,
+    tail_limit: usize,
+    mut budget: usize,
+) -> io::Result<()> {
+    let mut buffer = [0; 4096];
+    while budget > 0 {
+        let limit = budget.min(buffer.len());
+        match pipe.read(&mut buffer[..limit]) {
+            Ok(0) => break,
+            Ok(count) => {
+                budget -= count;
+                let keep = count.min(tail_limit);
+                let excess = (tail.len() + keep).saturating_sub(tail_limit);
+                tail.drain(..excess);
+                tail.extend(&buffer[count - keep..count]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
 
 pub(crate) struct Boundary {
     path: PathBuf,
@@ -237,6 +286,20 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::ffi::OsStr;
+
+    #[test]
+    fn draining_a_large_stream_keeps_the_tail_allocation_fixed() {
+        const TAIL_BYTES: usize = 4097;
+        let mut stream = io::repeat(b'x')
+            .take(1024 * 1024)
+            .chain(&b"\nfinal stderr line\n"[..]);
+        let mut tail = VecDeque::with_capacity(TAIL_BYTES);
+        let capacity = tail.capacity();
+        drain_pipe_tail(&mut stream, &mut tail, TAIL_BYTES, usize::MAX).unwrap();
+        assert_eq!(tail.len(), TAIL_BYTES);
+        assert_eq!(tail.capacity(), capacity);
+        assert!(tail.make_contiguous().ends_with(b"\nfinal stderr line\n"));
+    }
 
     #[test]
     fn nested_signal_guards_preserve_outer_cancellation() {

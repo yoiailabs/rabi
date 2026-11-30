@@ -325,7 +325,7 @@ pub(crate) fn visible_text(text: &str) -> String {
     out
 }
 
-fn hides_the_prompt(ch: char) -> bool {
+pub(crate) fn hides_the_prompt(ch: char) -> bool {
     ch.is_control()
         || matches!(
             ch,
