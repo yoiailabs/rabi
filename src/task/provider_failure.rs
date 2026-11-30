@@ -361,10 +361,13 @@ fn authentication_failure(text: &str) -> bool {
     text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '/')
         .any(|word| matches!(word, "/login" | "unauthorized" | "unauthenticated"))
         || [
+            "access token could not be refreshed",
             "auth login",
             "not logged in",
             "log in to",
             "please log in",
+            "sign in again",
+            "log in again",
             "login required",
             "login failed",
             "login expired",

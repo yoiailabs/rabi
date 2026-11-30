@@ -789,6 +789,53 @@ exit 1
 }
 
 #[test]
+fn codex_reviewer_recognizes_token_refresh_and_repeat_login_errors() {
+    for (detail, auth) in [
+        (
+            "Your access token could not be refreshed because your refresh token has expired.",
+            true,
+        ),
+        ("Please log out and SIGN IN AGAIN.", true),
+        ("Your session expired. You must LOG IN AGAIN.", true),
+        ("The model catalog could not be refreshed.", false),
+    ] {
+        let repo = Repo::new(&["test"], "[review]\nprovider='codex'\n", None);
+        fs::write(repo.root.join("stderr-fixture"), detail).unwrap();
+        test_support::write_executable(
+            repo.root.join("bin/codex"),
+            "#!/bin/sh\ncat \"$RABI_REVIEW_FIXTURE/stderr-fixture\" >&2\nexit 1\n",
+        )
+        .unwrap();
+
+        let output = repo
+            .command(&["task", "review", &repo.task, "--output", "text"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(detail), "{stderr}");
+        assert_eq!(
+            stderr.contains("re-authenticate the provider CLI"),
+            auth,
+            "{stderr}"
+        );
+
+        let view = repo.view();
+        let blocked = view["events"].as_array().unwrap().last().unwrap();
+        let code = if auth {
+            "review:auth-failed"
+        } else {
+            "review:non-zero-exit"
+        };
+        assert_eq!(blocked["review"]["failureCodes"], json!([code, code]));
+        assert_eq!(
+            blocked["review"]["failureDetails"][0],
+            json!({"code":code,"exitCode":1,"detail":detail})
+        );
+    }
+}
+
+#[test]
 fn reviewer_stderr_tail_is_bounded_sanitized_and_preferred_to_stdout() {
     let repo = Repo::new(&["test"], "", None);
     fs::write(
