@@ -64,6 +64,8 @@ GC protects the primary checkout, default branch, current workspace, and Git-loc
 
 GC JSON is `data: {plan, items:[…]}`; each item has `workspace`, `reasons`, `action`, and `detail`, and may include `preservationReason`. See [JSON](json.md) and [exit codes](exit-codes.md).
 
+Repository trust grants live in user configuration. After a grant is removed, the config trust file takes precedence even when it is empty. See [repository trust storage](configuration.md#repository-trust-storage).
+
 `rabi run` requires the same repository trust as hooks, without prompting. It runs a Codex, Cursor or Claude parent with the shared task agent boundary in the selected linked workspace; the primary checkout is refused. The parent controls its own actions and subagents; rabi does not enforce task progress, check results, publication or completion. Trust is checked before inspecting worktree status, which can execute configured fsmonitor commands. Locks keyed by absolute checkout path prevent concurrent launches across branch changes and remain live while either the launcher or its parent process group survives. SIGINT/SIGTERM and timeout terminate the parent process group and preserve records; local edits and commits are retained. Missing sessions never silently start over. Skills are optional verbatim instructions, with no resolution or validation by rabi. Parents must not push or call GitHub; publication belongs to deterministic rabi task commands outside the agent.
 
 ## Doctor findings

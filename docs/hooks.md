@@ -46,7 +46,7 @@ On a terminal, rabi prints the repo path and the hook commands, then asks `Trust
 
 `rabi trust add [REPO]` shows hooks, declared path-prepend entries, and escaped `KEY=value` assignments on stderr and records trust without prompting. `rabi run` uses this same common-directory trust and refuses untrusted execution without prompting. `rabi trust remove [REPO]` removes the grant, and `rabi trust list` prints trusted common directories and grant times. REPO uses the same paths and names as `-R`; omission uses `-R` or the current repository. Trust is keyed by the canonical Git common directory, so the primary checkout and linked workspaces share a grant. Re-cloning at the same path keeps trust until `rabi trust remove`. Editing hook commands or declared environment does not ask again. The trust prompt is available during create, setup, and remove at a human TTY.
 
-The record is `$XDG_STATE_HOME/rabi/trust.toml` when `XDG_STATE_HOME` is an absolute path, otherwise `~/.local/state/rabi/trust.toml`. Each entry stores `path` and `trustedAt`.
+Grants are stored in the user config directory. See [repository trust storage](configuration.md#repository-trust-storage) for the config path and legacy migration.
 
 `RABI_TRUST_ALL=1` trusts every repository for that process and does not write the file. The value has to be the single character `1`. Use it in CI and containers. `create --no-setup` skips copying and hooks. `setup --no-hooks` copies files only; `remove --no-hooks` and `gc --no-hooks` skip removal hooks. These flags do not write trust. `--no-setup` cannot be combined with `--copy-file`.
 
