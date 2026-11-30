@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `rabi task advance` can clean up a merged task's existing, clean workspace when its branch is at the PR head verified as merged by GitHub, including when the last PR commit was pushed outside rabi before a squash merge.
+
 ## v8.2.3 (2026-11-18)
 
 ### Fixed
