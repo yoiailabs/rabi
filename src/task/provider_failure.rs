@@ -88,6 +88,21 @@ pub(super) fn capture_answer(path: &Path) -> io::Result<(File, Stdio)> {
     Ok((log, child))
 }
 
+/// Open a provider's answer without following links or blocking on a pipe.
+pub(super) fn open_answer(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Provider answer must be a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 pub(super) struct Stderr {
     pipe: ChildStderr,
     tail: VecDeque<u8>,
@@ -206,15 +221,7 @@ fn read_tail(file: &File) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn read_answer_tail(answer: &Path) -> Option<Vec<u8>> {
-    // Codex creates this file itself. Do not follow links or block on a pipe.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(answer)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let file = open_answer(answer).ok()?;
     read_tail(&file).ok().flatten()
 }
 

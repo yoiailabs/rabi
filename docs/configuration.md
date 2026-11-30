@@ -103,6 +103,20 @@ model = "model-name"
 
 Both fields are optional. `provider` accepts `codex` or `claude`; when absent, rabi chooses the provider other than the task's last implementer (the implementer defaults to Codex when unrecorded). `model` uses the provider's default when absent, otherwise rabi passes it as a single `--model=VALUE` argument. Empty, option-like or NUL-containing model values are rejected, as are unknown fields and wrong types. These preferences are repository settings, not user `rabi config` keys. They do not grant write tools, network tools or approval authority. See [task review](commands.md#task-review).
 
+## Task classifier settings
+
+Declare classifier preferences in the primary checkout's `.rabi.toml`:
+
+```toml
+[classifier]
+provider = "codex"
+# model = "model-name"
+```
+
+Both fields are optional and use the same validation as `[review]`. `task classify` and the `classifying` step of `task advance` read these repository settings from the primary checkout, including when targeting a linked workspace. These settings are independent of `[review]`.
+
+Provider selection uses the first available value from `task classify --provider`, this section, the [base policy](#repository-risk-policy), and the default `claude`, in that order. A model set in this section applies to the selected provider. Otherwise the base policy model applies if its provider matches the selected provider, treating an omitted policy provider as Claude. With neither model the provider uses its CLI default.
+
 ## Cloning repositories
 
 `rabi clone` clones a Git repository into `<root>/<host>/<owner>/<repo>`. `owner/repo` uses `github.com`. The command accepts `https` and `http` URLs, `ssh://` URLs, scp-style `git@host:owner/repo` paths, `host/owner/repo`, and `owner/repo`. The host directory is lowercased, and a URL port is part of it (`example.net:9443`). `file://` URLs are rejected. A local path has no host, owner, and repository to place under that layout. A clone that exits early can leave a hidden `.rabi-clone-<pid>-<uuid>` directory beside the destination. A later clone in that directory removes it when the recorded process is no longer running.
@@ -228,11 +242,13 @@ The optional `[classifier]` section selects the written policy, provider, and op
 ```toml
 [classifier]
 doc = "risk-tiers.md"
-provider = "claude" # Optional: claude is the default and only supported provider.
+provider = "claude" # Optional: claude (default) or codex.
 # model = "your-model" # Optional: omit to use the provider CLI default.
 ```
 
-`doc` is a literal repository-root-relative path to a regular UTF-8 file in the **base commit**. Absolute paths, empty components, `.` and `..` components, NUL, and symlink traversal do not identify a document. No filesystem expansion or working-tree fallback occurs. Missing or unreadable documents and blank contents produce high with `classifier:no-policy-doc`, without launching a provider. Absent `doc` or policy does the same. Every policy reader (`task risk`, `task classify`, `task status`, `task approve`, `task review`, `task publish`, `task merge`, every `task advance` step, `task tune` and `task override`) uses one loader that treats absent or whitespace-only policy files as defaults. Defaults have no classifier document, auto-merge tiers or approvers; an override is therefore refused unless approvers are configured. Other malformed policy data still fails validation. Unknown classifier fields and providers (including `codex`) are invalid policy data and fail policy parsing. `--provider` overrides the policy provider; unsupported flag values exit 2. Only tool-less providers are supported. Claude disables all tools with `--tools ""`; Codex cannot currently guarantee a tool-less invocation without an injected model catalog and is unsupported. When `model` is absent, rabi leaves model selection to the CLI. When set, it must be non-empty and must not start with `-`; it is passed as a single `--model=<value>` argument to the selected provider. rabi does not otherwise validate model names or supply a model catalog.
+`doc` is a literal repository-root-relative path to a regular UTF-8 file in the **base commit**. Absolute paths, empty components, `.` and `..` components, NUL, and symlink traversal do not identify a document. No filesystem expansion or working-tree fallback occurs. Missing or unreadable documents and blank contents produce high with `classifier:no-policy-doc`, without launching a provider. Absent `doc` or policy does the same. Every policy reader (`task risk`, `task classify`, `task status`, `task approve`, `task review`, `task publish`, `task merge`, every `task advance` step, `task tune` and `task override`) uses one loader that treats absent or whitespace-only policy files as defaults. Defaults have no classifier document, auto-merge tiers or approvers; an override is therefore refused unless approvers are configured. Other malformed policy data, including unknown classifier fields and provider values other than `claude` or `codex`, fails validation.
+
+The base policy supplies a fallback provider and an optional model for that provider. See [classifier settings](#task-classifier-settings) for precedence. Model values must be nonempty and cannot start with `-`. Rabi passes a configured model as a single `--model=VALUE` argument.
 
 `task classify` ignores path rule tiers and `default-tier`; it retains floors and high kind, limit, and unknown-data safeguards before requesting the written assessment. Kind tiers below high do not adjust the provider verdict. `task risk` continues to use path tiers as before. Merge uses a matching exact-head classification record only when its merge-base equals the locally computed PR merge-base and its policy/document blob IDs match the PR base SHA, retaining the deterministic safeguards; otherwise its existing path classification remains in use and `classification_record` is not evaluated. Records are local trusted Git state; see [safety](safety.md#task-classifier).
 
@@ -269,7 +285,8 @@ External intake has no repository or user configuration keys. Select the label (
 `task override` and `task tune` add no configuration keys. Override requires the
 authenticated GitHub login in the base policy's `[approval] approvers`. Tune reads
 the base policy's `[classifier] doc` as its only editable policy-document path,
-alongside `AGENTS.md`, and reuses `[classifier] model` with the tool-less Claude
-provider. Configure those files on the base first. Normal trust, publication
-prechecks, floors and advance gates remain in force; tune grants no approval or
+alongside `AGENTS.md`. Tune always uses tool-less Claude and uses the base policy
+model only when its provider is Claude or omitted. Configure those files on
+the base first. Normal trust, publication prechecks, floors and advance gates
+remain in force; tune grants no approval or
 merge permission. See [override and tune](commands.md#task-override-and-tune).

@@ -402,12 +402,12 @@ impl Report {
                 "Classifier provider: {}",
                 record
                     .provider
-                    .map_or("none", classifier_provider::Provider::binary)
+                    .map_or("none", classifier_provider::Provider::name),
             );
             if let Some((provider, failure)) = record.provider.zip(record.failure_detail.as_ref()) {
                 outln!(
                     "Classifier failed: {}",
-                    visible_text(&failure.describe(provider.binary()))
+                    visible_text(&failure.describe(provider.name()))
                 );
             }
             outln!("Uncertainty: {}", visible_text(&record.uncertainty));

@@ -1976,7 +1976,7 @@
     "task classify": {
       "name": "task classify",
       "description": "Assess committed changes against the written base policy and record an exact-head verdict",
-      "usage": "rabi task classify [SEL] [--base REF] [--provider claude] [options]",
+      "usage": "rabi task classify [SEL] [--base REF] [--provider claude|codex] [options]",
       "options": [
         {
           "name": "base",
@@ -1986,7 +1986,7 @@
         {
           "name": "provider",
           "type": "string",
-          "description": "Classifier provider: claude only; overrides the base policy default (claude when absent)"
+          "description": "Classifier provider (claude or codex). Overrides primary-checkout and base-policy classifier settings. Defaults to claude when none is set."
         },
         {
           "name": "repo",
@@ -2018,16 +2018,17 @@
         }
       ],
       "notes": [
-        "SEL accepts task IDs and unique task_ prefixes of at least six characters, as well as workspace selectors; --base and -R semantics match task risk. Reads the policy and classifier.doc only from the base commit; working-tree and head documents are ignored. Claude chooses its default model unless classifier.model is set, then that value is passed as --model.",
+        "SEL accepts task IDs and unique task_ prefixes of at least six characters, as well as workspace selectors. --base and -R semantics match task risk. Reads the policy and classifier.doc from the base commit.",
+        "The primary checkout's .rabi.toml classifier model takes precedence. Otherwise uses the base policy model if its provider matches the selected provider (an omitted policy provider means claude). The provider CLI supplies the default model.",
         "Floors and high kind, limit or unknown-data safeguards force high without a provider. Path rule/default tiers are ignored. Missing documents and diffs above 400 KiB yield high.",
-        "Invokes one fresh provider in an empty temporary directory, with a 10-minute deadline and GitHub credentials removed. Only tool-less providers are supported: Claude disables all tools. Codex requires an injected model catalog to guarantee no tools and is unsupported. Provider API costs may apply.",
+        "Invokes one fresh provider in an empty temporary directory, with a 10-minute deadline and GitHub credentials removed. Claude disables all tools. Codex uses a read-only sandbox with tool network access disabled and configuration overrides that restrict tools. Provider API costs may apply.",
         "Provider failures, invalid answers and uncertainty yield high with classifier:* reasons and exit 0. Failed exits include bounded diagnostics. Recognizable authentication failures use classifier:auth-failed. Records atomically replace the exact-head JSON file under the Git common directory rabi/classifications.",
         "Merge preflight consumes records only when the PR head, locally computed PR merge-base and base policy/document blob IDs match. Missing or stale records, or an unavailable local PR merge-base, remain not evaluated.",
         "Git 2.44 or later is required; protected reads match task risk. Invalid usage exits 2; Git, policy and record I/O errors retain existing codes."
       ],
       "examples": [
         {
-          "command": "rabi task classify --base main --provider claude --json",
+          "command": "rabi task classify --base main --provider codex --json",
           "description": "Assess the committed diff using the written policy at main"
         }
       ]

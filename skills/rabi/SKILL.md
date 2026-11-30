@@ -244,8 +244,10 @@ matching status exists; other creators never hide a matching status. Failed
 statuses enter repair without Check Run reruns.
 Review runs in a fresh detached exact-head checkout with restricted read tools;
 a valid pass marks the PR ready and upserts sanitized findings. Classification
-uses the base's written policy, currently with tool-less Claude; failures and
-uncertainty escalate to high. Earned review events and classification records
+uses the base's written policy with Claude by default or a restricted Codex
+session. Set `[classifier] provider` in the primary checkout's `.rabi.toml` to
+select a provider independently of `[review]`. Failures and uncertainty
+escalate to high. Earned review events and classification records
 must match the head and reviewed/classified range at merge preflight.
 
 Only explicit low/medium auto tiers without floors skip approval. Otherwise a

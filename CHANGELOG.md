@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Use Codex for `rabi task classify --provider codex` or configure `[classifier]` in the primary checkout's `.rabi.toml` or the base policy. The `classifying` step of `task advance` uses the same settings when it needs a new assessment. Claude remains the default. Codex runs ephemerally in an empty directory with read-only, network and tool restrictions. Classification records identify the selected provider.
+
 ### Fixed
 
 - Repository trust is stored in the user config directory so it can survive a restore that omits local state. Until the config trust file exists, rabi honors the legacy state file. The first trust write saves the updated records to config and leaves the legacy file untouched.

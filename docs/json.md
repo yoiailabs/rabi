@@ -234,7 +234,7 @@ Only committed changes are classified; the working tree and index are not read. 
 | `headSha`, `baseSha`, `mergeBaseSha` | Full commit IDs used for assessment; the classified range is `mergeBaseSha..headSha`, with policy/document blobs read at `baseSha` |
 | `policyBlobSha`, `docBlobSha` | Base policy and document blob IDs, null when absent or unavailable |
 | `tier`, `floor`, `reasons`, `uncertainty` | Final tier, deterministic floor, nonempty explanations, and `none` or uncertainty text |
-| `provider` | `claude`; null when no provider is selected for launch |
+| `provider` | `claude` or `codex`. Null when no provider is selected for launch |
 | `failureDetail` | Optional provider diagnostic `{code, exitCode, detail}`. The exit code and diagnostic text are nullable |
 | `createdAt` | UTC RFC 3339 assessment timestamp |
 

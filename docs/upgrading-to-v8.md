@@ -16,12 +16,17 @@ installer and binary to the same published tag with `RABI_VERSION=<TAG>`; see
 interactive shells, CI and agent launchers, before sharing new configuration.
 Check the binary selected on PATH with `rabi --version` and `rabi help --json`.
 
-Older binaries reject each of these `.rabi.toml` sections as an unknown key:
+rabi v7 accepts only `[hooks]` in `.rabi.toml`. Once you add any section below,
+every v7 command that loads repository configuration fails in that checkout
+with an `unknown field` error before it can run. Upgrade to a v8 release that
+supports the section or invoke a compatible binary explicitly. Commands that
+bypass repository configuration, including `rabi --version`, still run.
 
 | New section | Migration |
 |---|---|
 | `[precheck]` | Upgrade before adding committed pre-publication commands. Have a maintainer establish them on the base first; task publication refuses changed declarations |
 | `[review]` | Upgrade before setting reviewer provider/model preferences in primary |
+| `[classifier]` | Requires rabi v8.2.4 or later. Older v8 releases reject this section as an unknown field |
 | `[factory]` | Upgrade before setting fix-budget, CI timeout or approval timeout in primary |
 | `[env]` | Upgrade before declaring trusted run/exec PATH prefixes or variables in primary; never store secrets |
 
@@ -144,18 +149,15 @@ needed; do not hand-edit task state or redirect publication. Authentication,
 network or ambiguous-identity lookup failures remain retryable errors, not proof
 of a different destination. See [publication](commands.md#task-publish).
 
-## Use the tool-less classifier provider
+## Classifier provider changes in v8
 
-Codex classification support is removed because its CLI cannot currently
-guarantee tool-less invocation without an injected model catalog; rabi injects
-none. `task classify --provider` supports only `claude`. Unsupported flag values
-exit 2, while unsupported `[classifier] provider` values fail policy parsing.
+Version 8.0.0 standardized on tool-less Claude for classification. For that
+release, use `--provider claude` or omit the flag, and set any base-policy
+provider to `claude` or omit it. For current Codex and Claude options, see
+[classifier settings](configuration.md#task-classifier-settings).
 
-Replace `--provider codex` with `--provider claude` or omit it, and change any
-base-policy provider to `claude` or omit it. Install and authenticate Claude;
-configure `[classifier] doc` to point to the written policy committed on base.
-Reviewers and implementers can still use Codex. Classification failures or
-uncertainty produce high, never automatic approval. See
+Configure `[classifier] doc` to point to the written policy committed on base.
+Classification failures or uncertainty produce high. See
 [classification](commands.md#task-classify).
 
 ## Make merge evaluation explicit
