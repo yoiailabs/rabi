@@ -279,7 +279,7 @@ fn update(body: impl FnOnce(&mut BTreeMap<String, String>) -> bool) -> Result<bo
     // restore a legacy grant that was just removed during migration.
     let _lock = lock_store(dir)
         .map_err(|error| Error::msg(format!("Failed to lock {}: {error}", path.display())))?;
-    let (mut records, config_exists) = load(Some(&path))?;
+    let (mut records, config_exists) = load(&path)?;
     let dirty = body(&mut records);
     if dirty || !config_exists {
         write_records(&path, &records)?;
@@ -358,27 +358,22 @@ fn trust_path() -> Result<PathBuf> {
 }
 
 fn read_records() -> Result<BTreeMap<String, String>> {
-    let config_path = trust_path().ok();
-    let (records, _) = load(config_path.as_deref())?;
+    let (records, _) = load(&trust_path()?)?;
     Ok(records)
 }
 
-fn load(config_path: Option<&Path>) -> Result<(BTreeMap<String, String>, bool)> {
-    if let Some(path) = config_path {
-        if let Some(records) = load_at(path)? {
-            return Ok((records, true));
-        }
-        if path.is_symlink() {
-            return Err(Error::msg(format!(
-                "Failed to read {}: symbolic link target does not exist",
-                path.display()
-            )));
-        }
+fn load(path: &Path) -> Result<(BTreeMap<String, String>, bool)> {
+    if let Some(records) = load_at(path)? {
+        return Ok((records, true));
     }
-    // A read needs at least one resolvable store location.
+    if path.is_symlink() {
+        return Err(Error::msg(format!(
+            "Failed to read {}: symbolic link target does not exist",
+            path.display()
+        )));
+    }
     let legacy = match crate::paths::state_dir() {
         Ok(dir) => load_at(&dir.join("trust.toml"))?,
-        Err(error) if config_path.is_none() => return Err(error),
         Err(_) => None,
     };
     Ok((legacy.unwrap_or_default(), false))
