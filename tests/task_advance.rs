@@ -2653,6 +2653,7 @@ fn merged_cleanup_keeps_dirty_workspace_restored_during_orphan_removal() {
     let merged_head = repo.git(&["rev-parse", "topic"]);
     repo.edit(|task| {
         task["state"] = json!({"name":"merged"});
+        task["advance"]["pushedHead"] = json!(merged_head);
         task["advance"]["mergedHeadSha"] = json!(merged_head);
     });
 

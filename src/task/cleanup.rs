@@ -64,8 +64,10 @@ fn safe_missing(root: &Path, path: &Path, task: &Task) -> Result<()> {
         .iter()
         .find(|tree| crate::paths::same_location(Path::new(&tree.path), path))
     {
+        // Keep the publication check when the checkout is unavailable to inspect.
         if tree.branch.as_deref() != Some(&task.branch)
             || tree.head.is_none()
+            || tree.head != task.advance.pushed_head
             || tree.head != task.advance.merged_head_sha
         {
             return Err(refusal("workspace_changed"));
@@ -449,25 +451,42 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_removes_only_stale_registration_and_record_when_directory_is_missing() {
+    fn cleanup_requires_both_receipts_for_missing_registered_workspace() {
         let mut fixture = Fixture::new();
+        let pushed_head = git(&fixture.workspace, &["rev-parse", "HEAD"]);
         git(
             &fixture.workspace,
             &["commit", "--allow-empty", "-m", "Merged work"],
         );
         let merged_head = git(&fixture.workspace, &["rev-parse", "HEAD"]);
         fs::remove_dir_all(&fixture.workspace).unwrap();
-        fixture.task.advance.merged_head_sha = None;
-        assert_eq!(
-            execute(&fixture.root, &fixture.task).unwrap().outcome,
-            "kept"
-        );
-        assert!(crate::metadata::records_path(&fixture.root, &fixture.workspace).unwrap());
+        let registered = || {
+            crate::git::list_worktrees(&fixture.root)
+                .unwrap()
+                .iter()
+                .any(|tree| tree.branch.as_deref() == Some("topic"))
+        };
+        for (pushed, merged) in [
+            (Some(&pushed_head), Some(&merged_head)),
+            (None, Some(&merged_head)),
+            (Some(&merged_head), Some(&pushed_head)),
+            (Some(&merged_head), None),
+        ] {
+            fixture.task.advance.pushed_head = pushed.cloned();
+            fixture.task.advance.merged_head_sha = merged.cloned();
+            let report = execute(&fixture.root, &fixture.task).unwrap();
+            assert_eq!(report.outcome, "kept", "{pushed:?}, {merged:?}");
+            assert_eq!(report.reason, "workspace_changed");
+            assert!(registered());
+            assert!(crate::metadata::records_path(&fixture.root, &fixture.workspace).unwrap());
+        }
+        fixture.task.advance.pushed_head = Some(merged_head.clone());
         fixture.task.advance.merged_head_sha = Some(merged_head);
         assert_eq!(
             execute(&fixture.root, &fixture.task).unwrap().reason,
             "stale_workspace_record_removed"
         );
+        assert!(!registered());
         assert!(!crate::metadata::records_path(&fixture.root, &fixture.workspace).unwrap());
         assert!(crate::git::reference_exists(&fixture.root, "refs/heads/topic").unwrap());
     }
