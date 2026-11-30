@@ -3,11 +3,12 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::boundary::{Boundary, Process, Signals};
 use super::implement::Provider;
+use super::provider_failure::{self, Failure, Input, Output};
 
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ANSWER_BYTES: u64 = 64 * 1024;
@@ -83,7 +84,6 @@ fn command(
         .current_dir(workspace)
         .env("PWD", workspace)
         .env_remove("OLDPWD")
-        .stderr(Stdio::null())
         .process_group(0);
     for key in [
         "RABI_REPO_PATH",
@@ -99,30 +99,29 @@ fn command(
 pub(super) fn run(
     provider: Provider,
     workspace: &Path,
-    prompt: &str,
+    input: Input<'_>,
     model: Option<&str>,
-) -> Result<String, &'static str> {
-    let name = match provider {
-        Provider::Codex => "codex",
-        Provider::Claude => "claude",
-    };
+) -> Result<String, Failure> {
+    let name = provider.binary();
     let binary = crate::provider::resolve_binary_in(std::env::var_os("PATH").as_deref(), &[name])
         .ok_or("review:provider-not-found")?;
     let boundary = Boundary::new().map_err(|_| "review:temporary-directory")?;
     let signals = Signals::install().map_err(|_| "review:signal-handler")?;
-    let input = boundary.path().join("prompt.txt");
-    fs::write(&input, prompt).map_err(|_| "review:prompt-write")?;
+    let stdin = boundary.path().join("prompt.txt");
+    fs::write(&stdin, input.prompt).map_err(|_| "review:prompt-write")?;
     let answer = boundary.path().join("answer.json");
     let mut command = command(provider, &binary, workspace, &answer, model);
-    command.stdin(File::open(input).map_err(|_| "review:prompt-read")?);
-    match provider {
-        Provider::Codex => {
-            command.stdout(Stdio::null());
-        }
-        Provider::Claude => {
-            command.stdout(File::create(&answer).map_err(|_| "review:answer-write")?);
-        }
-    }
+    command.stdin(File::open(stdin).map_err(|_| "review:prompt-read")?);
+    let (stdout_path, fallback_answer) = match provider {
+        Provider::Codex => (boundary.path().join("stdout.txt"), Some(answer.as_path())),
+        Provider::Claude => (answer.clone(), None),
+    };
+    let (stdout, child_stdout) =
+        provider_failure::capture(&stdout_path).map_err(|_| "review:answer-write")?;
+    let (stderr, child_stderr) = provider_failure::capture(&boundary.path().join("stderr.txt"))
+        .map_err(|_| "review:stderr-write")?;
+    command.stdout(child_stdout).stderr(child_stderr);
+    let output = Output { stderr, stdout };
     boundary.prepare(&mut command);
     // A read-only git command may invoke configured external programs. Keep the
     // reviewer on disposable local metadata, without global hooks or drivers.
@@ -136,7 +135,11 @@ pub(super) fn run(
         .env("GIT_CONFIG_PARAMETERS", parameters)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null");
-    let process = Process(command.spawn().map_err(|_| "review:launch-failed")?);
+    let process = Process(
+        command
+            .spawn()
+            .map_err(|error| Failure::launch("review:launch-failed", error, workspace))?,
+    );
     let timeout = std::env::var("RABI_TEST_REVIEW_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -147,19 +150,28 @@ pub(super) fn run(
     let started = Instant::now();
     loop {
         if signals.interrupted() {
-            return Err("review:interrupted");
+            return Err("review:interrupted".into());
         }
         if started.elapsed() >= timeout {
-            return Err("review:timeout");
-        }
-        if fs::metadata(&answer).is_ok_and(|metadata| metadata.len() > ANSWER_BYTES) {
-            return Err("review:answer-too-large");
+            drop(process);
+            return Err(output.timed_out("review:timeout", input, workspace));
         }
         if let Some(code) = process.exit_code().map_err(|_| "review:wait-failed")? {
             if code != 0 {
-                return Err("review:non-zero-exit");
+                drop(process);
+                return Err(output.exited(
+                    "review:non-zero-exit",
+                    "review:auth-failed",
+                    code,
+                    fallback_answer,
+                    input,
+                    workspace,
+                ));
             }
             break;
+        }
+        if fs::metadata(&answer).is_ok_and(|metadata| metadata.len() > ANSWER_BYTES) {
+            return Err("review:answer-too-large".into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -171,9 +183,9 @@ pub(super) fn run(
         .read_to_end(&mut bytes)
         .map_err(|_| "review:answer-read")?;
     if bytes.len() as u64 > ANSWER_BYTES {
-        return Err("review:answer-too-large");
+        return Err("review:answer-too-large".into());
     }
-    String::from_utf8(bytes).map_err(|_| "review:invalid-answer-encoding")
+    String::from_utf8(bytes).map_err(|_| "review:invalid-answer-encoding".into())
 }
 
 #[cfg(test)]

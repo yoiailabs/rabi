@@ -75,7 +75,7 @@ fn precheck_value(text: Option<&str>) -> Result<Option<serde_json::Value>> {
 }
 
 /// Remove complete CSI and terminal string sequences, including OSC hyperlinks.
-fn strip_ansi(text: &str) -> String {
+pub(super) fn strip_ansi(text: &str) -> String {
     enum State {
         Text,
         Escape,
@@ -127,33 +127,38 @@ fn strip_ansi(text: &str) -> String {
 
 // Remove whole key blocks first: assignment redaction must not consume a BEGIN
 // header and leave the following lines of key material without a recognizable frame.
-fn redact_private_keys(text: &str) -> String {
+pub(super) fn redact_private_keys(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut remaining = text;
     while let Some(begin) = remaining.find("-----BEGIN ") {
         output.push_str(&remaining[..begin]);
         let tail = &remaining[begin..];
         let header = &tail["-----BEGIN ".len()..];
-        if let Some((kind, rest)) = header.split_once("-----") {
-            if kind.ends_with("PRIVATE KEY")
-                && kind.bytes().all(|c| c.is_ascii_uppercase() || c == b' ')
-            {
-                let end_marker = format!("-----END {kind}-----");
-                let header_len = tail.len() - rest.len();
-                let end = rest
-                    .find(&end_marker)
-                    .map(|end| header_len + end + end_marker.len())
-                    .unwrap_or(tail.len());
-                output.push_str("[redacted-private-key]");
-                remaining = &tail[end..];
-                continue;
-            }
+        if let Some((kind, rest)) = private_key_header(header) {
+            let end_marker = format!("-----END {kind}-----");
+            let header_len = tail.len() - rest.len();
+            let end = rest
+                .find(&end_marker)
+                .map(|end| header_len + end + end_marker.len())
+                .unwrap_or(tail.len());
+            output.push_str("[redacted-private-key]");
+            remaining = &tail[end..];
+            continue;
         }
         output.push_str("-----BEGIN ");
         remaining = header;
     }
     output.push_str(remaining);
     output
+}
+
+pub(super) fn private_key_header(text: &str) -> Option<(&str, &str)> {
+    let (kind, rest) = text.split_once("-----")?;
+    (kind.ends_with("PRIVATE KEY")
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte == b' '))
+    .then_some((kind, rest))
 }
 
 // Match recognizable credentials even when they are not inherited environment values.
@@ -168,6 +173,12 @@ fn redact_secret_patterns(text: &str) -> String {
         let github = ["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]
             .iter()
             .any(|prefix| tail.starts_with(prefix));
+        let provider_key = tail.starts_with("sk-")
+            && tail
+                .bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                .count()
+                >= 20;
         let aws = [
             "AKIA", "ASIA", "AIDA", "AROA", "ABIA", "ACCA", "AGPA", "AIPA", "ANPA", "ANVA", "APKA",
         ]
@@ -177,10 +188,12 @@ fn redact_secret_patterns(text: &str) -> String {
                 key.bytes()
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
             });
-        if boundary && (github || aws) {
+        if boundary && (github || aws || provider_key) {
             let end = tail
                 .bytes()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                .take_while(|c| {
+                    c.is_ascii_alphanumeric() || *c == b'_' || (provider_key && *c == b'-')
+                })
                 .count();
             output.push_str("[redacted]");
             offset += end;
@@ -265,6 +278,7 @@ pub(super) fn sanitized_text(bytes: &[u8], workspace: &Path) -> String {
         if (key.contains("TOKEN")
             || key.contains("SECRET")
             || key.contains("PASSWORD")
+            || key.ends_with("_API_KEY")
             || key == "HOME")
             && !value.is_empty()
         {
@@ -281,7 +295,14 @@ pub(super) fn sanitized_text(bytes: &[u8], workspace: &Path) -> String {
         .map(|part| {
             if part.contains("://") && part.contains('@') {
                 "[redacted-url] ".to_owned()
-            } else if part.trim_start_matches(['\'', '"', '(']).starts_with('/') {
+            } else if part
+                .trim_start_matches(['\'', '"', '`', '('])
+                .starts_with('/')
+                && !part
+                    .trim()
+                    .trim_matches(['\'', '"', '`', '(', ')', '.', ',', ':'])
+                    .eq_ignore_ascii_case("/login")
+            {
                 "[path] ".to_owned()
             } else {
                 part.to_owned()
@@ -291,7 +312,7 @@ pub(super) fn sanitized_text(bytes: &[u8], workspace: &Path) -> String {
     text
 }
 
-fn tail(text: &str, limit: usize) -> &str {
+pub(super) fn tail(text: &str, limit: usize) -> &str {
     let start = text.len().saturating_sub(limit);
     let start = (start..=text.len())
         .find(|i| text.is_char_boundary(*i))
