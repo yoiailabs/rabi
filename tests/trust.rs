@@ -3,6 +3,8 @@ mod test_git;
 #[path = "common/wait.rs"]
 mod test_wait;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -105,7 +107,24 @@ fn worktree(repo: &Repo, name: &str) -> PathBuf {
 }
 
 fn trust_file(repo: &Repo) -> PathBuf {
+    repo.home.join(".config/rabi/trust.toml")
+}
+
+fn legacy_trust_file(repo: &Repo) -> PathBuf {
     repo.root.join("state/rabi/trust.toml")
+}
+
+const LEGACY_TRUSTED_AT: &str = "2026-01-01T00:00:00.000Z";
+
+fn write_legacy_grant(repo: &Repo, key: &str) -> String {
+    let path = legacy_trust_file(repo);
+    fs::create_dir_all(path.parent().expect("state directory")).expect("state directory");
+    let contents = format!(
+        "[[project]]\npath = {}\ntrustedAt = '{LEGACY_TRUSTED_AT}'\n",
+        toml_edit::Value::from(key)
+    );
+    fs::write(path, &contents).expect("legacy trust file");
+    contents
 }
 
 fn common_dir(repo: &Repo) -> String {
@@ -214,6 +233,224 @@ fn no_hooks_creates_the_worktree_and_does_not_trust_it() {
     assert!(worktree(&repo, "topic").is_dir());
     assert!(!worktree(&repo, "topic").join("hook-ran.txt").exists());
     assert!(!trust_file(&repo).exists());
+}
+
+#[test]
+fn trust_survives_losing_the_state_directory() {
+    let repo = Repo::new();
+    let state = repo.root.join("state");
+    fs::create_dir(&state).expect("state");
+    let added = repo.rabi(&["trust", "add"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let config = fs::metadata(trust_file(&repo)).expect("config trust file");
+    assert!(config.is_file());
+    assert_eq!(config.permissions().mode() & 0o077, 0);
+    assert!(!legacy_trust_file(&repo).exists());
+    fs::remove_dir_all(state).expect("discard state");
+
+    let listed = repo.rabi(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert!(
+        text(&listed.stdout).contains(&common_dir(&repo)),
+        "trust grant disappeared after discarding state: {}",
+        text(&listed.stdout)
+    );
+}
+
+#[test]
+fn trust_can_be_revoked_after_grant_under_restrictive_umask() {
+    // Root can reopen a read-only lock file for writing.
+    if unsafe { libc::geteuid() } == 0 {
+        rabi::output::stderr(format_args!(
+            "skipping trust lock permission check as root\n"
+        ));
+        return;
+    }
+
+    let repo = Repo::new();
+    let path = trust_file(&repo);
+    fs::create_dir_all(path.parent().unwrap()).expect("config directory");
+    let mut add = repo.command(env!("CARGO_BIN_EXE_rabi"), &["trust", "add"]);
+    // Set the umask in the child so other tests keep their original umask.
+    unsafe {
+        add.pre_exec(|| {
+            libc::umask(0o200);
+            Ok(())
+        });
+    }
+    let added = add.output().expect("rabi trust add");
+    assert!(added.status.success(), "{}", text(&added.stderr));
+
+    let removed = repo.rabi(&["trust", "remove"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(text(&removed.stdout).contains("Removed trust"));
+    let listed = repo.rabi(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert_eq!(text(&listed.stdout), "No trusted repos");
+}
+
+#[test]
+fn absolute_config_override_works_without_a_legacy_location() {
+    let repo = Repo::new();
+    let config = repo.root.join("config");
+    let run = |args: &[&str]| {
+        repo.command(env!("CARGO_BIN_EXE_rabi"), args)
+            .env("XDG_CONFIG_HOME", &config)
+            .env_remove("HOME")
+            .env_remove("XDG_STATE_HOME")
+            .output()
+            .expect("rabi")
+    };
+
+    let added = run(&["trust", "add"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    assert!(config.join("rabi/trust.toml").is_file());
+    let listed = run(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert!(text(&listed.stdout).contains(&common_dir(&repo)));
+}
+
+#[test]
+fn missing_config_location_cannot_revive_revoked_legacy_trust() {
+    let repo = Repo::new();
+    let legacy = write_legacy_grant(&repo, &common_dir(&repo));
+
+    let removed = repo.rabi(&["trust", "remove"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(text(&removed.stdout).contains("Removed trust"));
+    assert!(trust_file(&repo).is_file());
+
+    for args in [
+        &["task", "advance", "--all"][..],
+        &["trust", "list"],
+        &["trust", "add"],
+        &["trust", "remove"],
+    ] {
+        let failed = repo
+            .command(env!("CARGO_BIN_EXE_rabi"), args)
+            .env_remove("HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("GIT_CONFIG_GLOBAL", repo.home.join(".gitconfig"))
+            .output()
+            .expect("rabi");
+        assert_eq!(
+            failed.status.code(),
+            Some(1),
+            "{args:?}: stdout: {}, stderr: {}",
+            text(&failed.stdout),
+            text(&failed.stderr)
+        );
+        assert!(text(&failed.stderr).contains("HOME is not set"));
+    }
+
+    assert_eq!(
+        fs::read_to_string(legacy_trust_file(&repo)).unwrap(),
+        legacy
+    );
+    let listed = repo.rabi(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert_eq!(text(&listed.stdout), "No trusted repos");
+    let refused = repo.rabi(&["task", "advance", "--all"]);
+    assert_eq!(refused.status.code(), Some(4), "{}", text(&refused.stderr));
+    assert!(text(&refused.stderr).contains("requires repository trust"));
+}
+
+#[test]
+fn coinciding_xdg_locations_use_one_trust_store() {
+    let repo = Repo::new();
+    let key = common_dir(&repo);
+    write_legacy_grant(&repo, &key);
+    let config = repo.root.join("config");
+    std::os::unix::fs::symlink(repo.root.join("state"), &config).expect("config alias");
+    let run = |operation: &str| {
+        let output = repo
+            .command(env!("CARGO_BIN_EXE_rabi"), &["trust", operation])
+            .env("XDG_CONFIG_HOME", &config)
+            .output()
+            .expect("rabi");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+
+    assert!(run("list").contains(&key));
+    assert!(run("remove").contains("Removed trust"));
+    assert_eq!(run("list"), "No trusted repos");
+    assert!(run("add").contains(&key));
+    assert!(run("list").contains(&key));
+}
+
+#[test]
+fn legacy_grant_authorizes_hooks_until_removed() {
+    let repo = Repo::new();
+    let key = common_dir(&repo);
+    let legacy = write_legacy_grant(&repo, &key);
+    let legacy_path = legacy_trust_file(&repo);
+    let modified = fs::metadata(&legacy_path).unwrap().modified().unwrap();
+
+    let listed = repo.rabi(&["trust", "list", "--json"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    let document: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(
+        document["data"]["repos"],
+        serde_json::json!([{ "path": key, "trustedAt": LEGACY_TRUSTED_AT }])
+    );
+    hooks(&repo, "\"touch hook-ran.txt\"", "\"true\"");
+    let created = repo.rabi(&["create", "legacy-trusted"]);
+    assert!(created.status.success(), "{}", text(&created.stderr));
+    assert!(worktree(&repo, "legacy-trusted")
+        .join("hook-ran.txt")
+        .is_file());
+    assert!(!trust_file(&repo).exists());
+
+    let removed = repo.rabi(&["trust", "remove"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(text(&removed.stdout).contains("Removed trust"));
+    assert!(trust_file(&repo).is_file());
+    assert_eq!(fs::read_to_string(&legacy_path).unwrap(), legacy);
+    assert_eq!(
+        fs::metadata(&legacy_path).unwrap().modified().unwrap(),
+        modified
+    );
+
+    let listed = repo.rabi(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert_eq!(text(&listed.stdout), "No trusted repos");
+    let blocked = repo.rabi(&["create", "revoked"]);
+    assert_eq!(blocked.status.code(), Some(4), "{}", text(&blocked.stderr));
+    assert!(!worktree(&repo, "revoked").exists());
+}
+
+#[test]
+fn trust_add_merges_legacy_grants_into_config() {
+    let repo = Repo::new();
+    let legacy_key = repo.root.join("another.git");
+    let legacy = write_legacy_grant(&repo, legacy_key.to_str().unwrap());
+
+    let added = repo.rabi(&["trust", "add"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    assert_eq!(
+        fs::read_to_string(legacy_trust_file(&repo)).unwrap(),
+        legacy
+    );
+
+    let stored = fs::read_to_string(trust_file(&repo)).unwrap();
+    assert!(stored.contains(&common_dir(&repo)), "{stored}");
+    assert!(stored.contains(legacy_key.to_str().unwrap()), "{stored}");
+    assert!(stored.contains(LEGACY_TRUSTED_AT), "{stored}");
+}
+
+#[test]
+fn first_remove_creates_config_even_when_the_repository_is_untrusted() {
+    let repo = Repo::new();
+    let removed = repo.rabi(&["trust", "remove"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(text(&removed.stdout).contains("Not trusted"));
+    assert!(trust_file(&repo).is_file());
+
+    write_legacy_grant(&repo, &common_dir(&repo));
+    let listed = repo.rabi(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert_eq!(text(&listed.stdout), "No trusted repos");
 }
 
 #[test]
@@ -455,6 +692,8 @@ fn ci_trust_add_records_the_grant_without_prompting() {
 #[test]
 fn a_terminal_yes_trusts_and_runs_the_hook() {
     let repo = Repo::new();
+    let legacy_key = repo.root.join("another.git");
+    let legacy = write_legacy_grant(&repo, legacy_key.to_str().unwrap());
     hooks(&repo, "\"touch hook-ran.txt\"", "\"true\"");
     let output = pty(&repo, &["create", "topic"], Some("y\n"));
     assert!(
@@ -473,6 +712,11 @@ fn a_terminal_yes_trusts_and_runs_the_hook() {
     assert!(worktree(&repo, "topic").join("hook-ran.txt").is_file());
     let stored = fs::read_to_string(trust_file(&repo)).expect("trust file");
     assert!(stored.contains(&common_dir(&repo)), "{stored}");
+    assert!(stored.contains(legacy_key.to_str().unwrap()), "{stored}");
+    assert_eq!(
+        fs::read_to_string(legacy_trust_file(&repo)).unwrap(),
+        legacy
+    );
 }
 
 #[test]
@@ -522,8 +766,10 @@ fn gc_on_a_terminal_does_not_ask() {
 #[test]
 fn a_broken_trust_file_still_allows_skip_paths() {
     let repo = Repo::new();
-    fs::create_dir_all(repo.root.join("state/rabi")).expect("state");
-    fs::write(trust_file(&repo), "[[project]]\npath = 1\n").expect("broken");
+    write_legacy_grant(&repo, &common_dir(&repo));
+    let path = trust_file(&repo);
+    fs::create_dir_all(path.parent().unwrap()).expect("config directory");
+    fs::write(path, "[[project]]\npath = 1\n").expect("broken");
 
     let plain = repo.rabi(&["create", "plain"]);
     assert!(plain.status.success(), "{}", text(&plain.stderr));
@@ -549,6 +795,19 @@ fn a_broken_trust_file_still_allows_skip_paths() {
         text(&blocked.stderr)
     );
     assert!(!worktree(&repo, "needs-trust").exists());
+}
+
+#[test]
+fn a_dangling_config_trust_link_does_not_fall_back_to_legacy() {
+    let repo = Repo::new();
+    write_legacy_grant(&repo, &common_dir(&repo));
+    let path = trust_file(&repo);
+    fs::create_dir_all(path.parent().unwrap()).expect("config directory");
+    std::os::unix::fs::symlink(repo.root.join("missing"), path).expect("dangling trust link");
+
+    let listed = repo.rabi(&["trust", "list"]);
+    assert_eq!(listed.status.code(), Some(1), "{}", text(&listed.stdout));
+    assert!(text(&listed.stderr).contains("trust.toml"));
 }
 
 fn pty(repo: &Repo, args: &[&str], answer: Option<&str>) -> std::process::Output {

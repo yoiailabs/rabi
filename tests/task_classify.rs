@@ -30,24 +30,47 @@ ls -A > "$RABI_CLASSIFIER_FIXTURE/cwd-contents"
 ls -A "$GH_CONFIG_DIR" > "$RABI_CLASSIFIER_FIXTURE/gh-contents"
 cat > "$RABI_CLASSIFIER_FIXTURE/stdin"
 if [ "${RABI_CLASSIFIER_FIXTURE_MODE:-}" = timeout ]; then
+  printf 'Provider waiting for a response\n' >&2
   wait
 fi
 if [ "${RABI_CLASSIFIER_FIXTURE_MODE:-}" = failure ]; then
-  printf 'private diagnostic must not escape\n' >&2
-  exit 7
+  printf 'Provider service unavailable\n' >&2
+  if [ "${0##*/}" != codex ]; then exit 7; fi
+fi
+if [ "${RABI_CLASSIFIER_FIXTURE_MODE:-}" = auth ] && [ "${0##*/}" != codex ]; then
+  cat "$RABI_CLASSIFIER_FIXTURE/stdin"
+  printf '\033[31mAPI Error: 401 Not Logged In. Run /LOGIN.\033[0m\000\n'
+  exit 1
 fi
 if [ "${RABI_CLASSIFIER_FIXTURE_MODE:-}" = missing ]; then exit 0; fi
 if [ "${0##*/}" = codex ]; then
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --output-last-message ]; then
-      cat "$RABI_CLASSIFIER_FIXTURE/answer" > "$2"
       printf 'Codex stdout is not the classifier answer\n'
-      exit 0
+      case "${RABI_CLASSIFIER_FIXTURE_MODE:-}" in
+        failure)
+          printf 'Please log in to Codex.\n' > "$2"
+          exit 7
+          ;;
+        auth)
+          {
+            cat "$RABI_CLASSIFIER_FIXTURE/stdin"
+            printf '\033[31mAPI Error: 401 Not Logged In. Run /LOGIN.\033[0m\000\n'
+          } > "$2"
+          exit 1
+          ;;
+        *)
+          printf 'success stderr marker\n' >&2
+          cat "$RABI_CLASSIFIER_FIXTURE/answer" > "$2"
+          exit 0
+          ;;
+      esac
     fi
     shift
   done
   exit 8
 fi
+printf 'success stderr marker\n' >&2
 cat "$RABI_CLASSIFIER_FIXTURE/answer"
 "#;
 
@@ -454,6 +477,8 @@ fn provider_tiers_ignore_path_tiers_and_write_exact_commit_records() {
         assert_eq!(stored["tier"], tier);
         assert_eq!(stored["uncertainty"], "none");
         assert!(stored["createdAt"].as_str().is_some());
+        assert!(stored.get("failureDetail").is_none());
+        assert!(!data.to_string().contains("success stderr marker"));
     }
     assert_eq!(
         fs::read_to_string(repo.root.join("launches"))
@@ -498,7 +523,6 @@ fn malformed_answers_uncertainty_and_provider_errors_escalate_with_success_exit(
         let data = envelope(output)["data"].clone();
         assert_eq!(data["tier"], "high");
         assert!(classifier_reason(&data));
-        assert!(!data.to_string().contains("private diagnostic"));
     }
     fs::write(
         repo.root.join("answer"),
@@ -509,11 +533,10 @@ fn malformed_answers_uncertainty_and_provider_errors_escalate_with_success_exit(
 }
 
 #[test]
-fn codex_failures_and_uncertain_answers_stay_high() {
+fn codex_invalid_and_uncertain_answers_stay_high() {
     let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
     repo.use_fake_codex();
     for (mode, answer, expected_reason) in [
-        ("failure", "", "classifier:non-zero-exit"),
         ("missing", "", "classifier:missing-answer"),
         ("", "invalid", "classifier:invalid-json"),
         (
@@ -539,7 +562,92 @@ fn codex_failures_and_uncertain_answers_stay_high() {
                 .contains(&json!(expected_reason)),
             "{data}"
         );
-        assert!(!data.to_string().contains("private diagnostic"));
+        assert!(data["record"].get("failureDetail").is_none());
+    }
+}
+
+#[test]
+fn classifier_process_diagnostics_are_recorded_and_auth_is_explained_in_text() {
+    let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
+    repo.use_fake_codex();
+    for provider in ["claude", "codex"] {
+        for (mode, code, exit_code, detail) in [
+            (
+                "failure",
+                "classifier:non-zero-exit",
+                7,
+                "Provider service unavailable",
+            ),
+            (
+                "auth",
+                "classifier:auth-failed",
+                1,
+                "API Error: 401 Not Logged In. Run /LOGIN.",
+            ),
+        ] {
+            let output = repo
+                .classify_command(provider)
+                .env("RABI_CLASSIFIER_FIXTURE_MODE", mode)
+                .output()
+                .unwrap();
+            assert!(output.stderr.is_empty());
+            let data = &envelope(output)["data"];
+            assert_eq!(data["tier"], "high");
+            assert!(data["reasons"].as_array().unwrap().contains(&json!(code)));
+            let stored: Value = serde_json::from_slice(&fs::read(repo.record()).unwrap()).unwrap();
+            assert_eq!(data["record"], stored);
+            assert_eq!(stored["provider"], provider);
+            assert_eq!(
+                stored["failureDetail"],
+                json!({"code":code,"exitCode":exit_code,"detail":detail})
+            );
+            assert!(!stored.to_string().contains("complete committed diff"));
+            assert!(!stored.to_string().contains("docs/change.md"));
+        }
+        let output = repo
+            .command(
+                env!("CARGO_BIN_EXE_rabi"),
+                &[
+                    "task",
+                    "classify",
+                    "--provider",
+                    provider,
+                    "--output",
+                    "text",
+                ],
+            )
+            .env("RABI_CLASSIFIER_FIXTURE_MODE", "auth")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains(&format!("Classifier failed: {provider} exited 1: API Error: 401 Not Logged In. Run /LOGIN. (re-authenticate the provider CLI)")), "{stdout}");
+    }
+}
+
+#[test]
+fn classifier_redacts_keys_before_filtering_prompt_echoes() {
+    const BEGIN: &str = concat!("-----BEGIN RSA ", "PRIVATE", " KEY-----");
+    const END: &str = concat!("-----END RSA ", "PRIVATE", " KEY-----");
+    let repository = Repo::new(Some(POLICY), Some(&format!("{DOCUMENT}\n{BEGIN}\n")));
+    test_support::write_executable(
+        repository.root.join("bin/claude"),
+        "#!/bin/sh\ncat \"$RABI_CLASSIFIER_FIXTURE/stderr-fixture\" >&2\nexit 1\n",
+    )
+    .unwrap();
+
+    for stderr in [
+        format!("{BEGIN}\nsynthetic-key-material\n{END}\nPlease log in\n"),
+        format!("Please log in\n{BEGIN}\nsynthetic-key-material\n"),
+    ] {
+        fs::write(repository.root.join("stderr-fixture"), stderr).unwrap();
+        let data = repository.classify("claude");
+        assert_eq!(
+            data["record"]["failureDetail"],
+            json!({
+                "code":"classifier:auth-failed", "exitCode":1, "detail":"Please log in"
+            })
+        );
     }
 }
 
@@ -790,6 +898,12 @@ fn timeout_escalates_and_kills_the_provider_process_group() {
         .unwrap()
         .iter()
         .any(|reason| reason.as_str().unwrap().contains("timeout")));
+    assert_eq!(
+        data["record"]["failureDetail"],
+        json!({
+            "code":"classifier:timeout","exitCode":null,"detail":"Provider waiting for a response"
+        })
+    );
     assert_descendant_stopped(&repo);
     assert_eq!(
         fs::read_to_string(repo.root.join("launches")).unwrap(),

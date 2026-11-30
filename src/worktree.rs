@@ -945,7 +945,8 @@ pub(crate) fn commit_remove_checked(
             // Losing a directory does not preserve the registered detached HEAD.
             // Recheck immediately before removing its last Git registration.
             check_detached_preserved(context, &worktree, options, &name)?;
-            git::remove_worktree(&context.git_root, &path, true)
+            // Keep Git's dirty check if the directory reappears before removal.
+            git::remove_worktree(&context.git_root, &path, force)
                 .map_err(|error| RemoveError::kept(error, &worktree))?;
         }
         if let Some(recorded_path) = recorded_path {

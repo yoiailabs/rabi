@@ -12,6 +12,7 @@ mod land;
 pub(crate) mod learning;
 mod policy;
 mod preflight;
+mod provider_failure;
 pub(crate) mod publish;
 pub(crate) mod review;
 mod reviewer_provider;
@@ -403,6 +404,12 @@ impl Report {
                     .provider
                     .map_or("none", classifier_provider::Provider::name),
             );
+            if let Some((provider, failure)) = record.provider.zip(record.failure_detail.as_ref()) {
+                outln!(
+                    "Classifier failed: {}",
+                    visible_text(&failure.describe(provider.name()))
+                );
+            }
             outln!("Uncertainty: {}", visible_text(&record.uncertainty));
             outln!("Recorded: {}", record.created_at);
         }

@@ -446,11 +446,18 @@ fn args(repo: &Repo, index: usize) -> Vec<String> {
 #[test]
 fn pass_marks_ready_upserts_one_comment_and_stops_at_classifying() {
     let repo = Repo::new(&["test"], "", None);
+    test_support::write_executable(
+        repo.root.join("bin/claude"),
+        format!("{PROVIDER}\nprintf 'success stderr marker\\n' >&2\n"),
+    )
+    .unwrap();
     repo.answer(
         "pass",
         vec![finding("N1", "nit", "Clarify the error text.")],
     );
-    let data = decode(repo.review().output().unwrap(), 0)["data"].clone();
+    let output = repo.review().output().unwrap();
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("success stderr marker"));
+    let data = decode(output, 0)["data"].clone();
     assert_eq!(data["state"]["name"], "classifying");
     assert!(repo.root.join("ready").exists());
     assert_eq!(repo.launches(), 1);
@@ -482,6 +489,13 @@ fn pass_marks_ready_upserts_one_comment_and_stops_at_classifying() {
     let states = repo.transitions();
     assert!(states.contains(&("reviewing".into(), "ready".into())));
     assert!(states.contains(&("ready".into(), "classifying".into())));
+    let view = repo.view();
+    assert!(!view.to_string().contains("success stderr marker"));
+    assert!(view["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|event| event["review"].get("failureDetails").is_none()));
 }
 
 #[test]
@@ -681,6 +695,273 @@ fn missing_duplicate_and_reversed_markers_remain_invalid() {
         assert!(!repo.root.join("ready").exists());
         assert!(!repo.root.join("comment.json").exists());
     }
+}
+
+#[test]
+fn reviewer_exit_records_stderr_in_the_blocked_event() {
+    let repo = Repo::new(&["test"], "", None);
+    test_support::write_executable(
+        repo.root.join("bin/claude"),
+        "#!/bin/sh\nprintf 'provider service unavailable\\n' >&2\nexit 7\n",
+    )
+    .unwrap();
+
+    let result = decode(repo.review().output().unwrap(), 4);
+    assert_eq!(result["data"]["state"]["reason"], "review_invalid");
+    let view = repo.view();
+    let blocked = view["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        blocked["review"]["failureCodes"],
+        json!(["review:non-zero-exit", "review:non-zero-exit"])
+    );
+    let diagnostic = json!({
+        "code":"review:non-zero-exit", "exitCode":7, "detail":"provider service unavailable"
+    });
+    assert_eq!(
+        blocked["review"]["failureDetails"],
+        json!([diagnostic, diagnostic])
+    );
+}
+
+#[test]
+fn reviewer_auth_failure_is_recorded_and_explained_in_text() {
+    for (provider, command) in [("claude", "review"), ("codex", "advance")] {
+        let repo = Repo::new(
+            &["test"],
+            &format!("[review]\nprovider='{provider}'\n"),
+            None,
+        );
+        fs::write(
+            repo.workspace.join("change.txt"),
+            "Echoed \"source text\"\nEchoed bidi\u{202e}source\x07text\nWrapped confidential source text\n",
+        )
+        .unwrap();
+        repo.git(&["-C", repo.workspace.to_str().unwrap(), "add", "change.txt"]);
+        repo.git(&[
+            "-C",
+            repo.workspace.to_str().unwrap(),
+            "commit",
+            "-m",
+            "fixture diff",
+        ]);
+        repo.git(&[
+            "push",
+            repo.root.join("remote.git").to_str().unwrap(),
+            "topic",
+        ]);
+        repo.edit(|task| task["advance"]["pushedHead"] = json!(repo.git(&["rev-parse", "topic"])));
+        test_support::write_executable(
+            repo.root.join("bin").join(provider),
+            r#"#!/bin/sh
+if [ "$1" = exec ]; then exec >&2; fi
+cat
+git show --format= HEAD
+printf 'Failed while processing input: %s\n' "$(tail -n 1 change.txt)"
+printf 'Failed while processing input: Reviewed head SHA: %s\n' "$(git rev-parse HEAD)"
+printf 'Login reached its time limit. Run AUTH LOGIN.\n'
+exit 1
+"#,
+        )
+        .unwrap();
+
+        let output = repo
+            .command(&["task", command, &repo.task, "--output", "text"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(&format!("Reviewer failed: {provider} exited 1: Login reached its time limit. Run AUTH LOGIN. (re-authenticate the provider CLI)")), "{stderr}");
+        assert!(!stderr.contains("Fixture PR"));
+        assert!(!stderr.contains("source text"));
+        let view = repo.view();
+        let blocked = view["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            blocked["review"]["failureCodes"],
+            json!(["review:auth-failed", "review:auth-failed"])
+        );
+        assert_eq!(
+            blocked["review"]["failureDetails"][0],
+            json!({
+                "code":"review:auth-failed", "exitCode":1, "detail":"Login reached its time limit. Run AUTH LOGIN."
+            })
+        );
+    }
+}
+
+#[test]
+fn codex_reviewer_recognizes_token_refresh_and_repeat_login_errors() {
+    for (detail, auth) in [
+        (
+            "Your access token could not be refreshed because your refresh token has expired.",
+            true,
+        ),
+        ("Please log out and SIGN IN AGAIN.", true),
+        ("Your session expired. You must LOG IN AGAIN.", true),
+        ("The model catalog could not be refreshed.", false),
+    ] {
+        let repo = Repo::new(&["test"], "[review]\nprovider='codex'\n", None);
+        fs::write(repo.root.join("stderr-fixture"), detail).unwrap();
+        test_support::write_executable(
+            repo.root.join("bin/codex"),
+            "#!/bin/sh\ncat \"$RABI_REVIEW_FIXTURE/stderr-fixture\" >&2\nexit 1\n",
+        )
+        .unwrap();
+
+        let output = repo
+            .command(&["task", "review", &repo.task, "--output", "text"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(detail), "{stderr}");
+        assert_eq!(
+            stderr.contains("re-authenticate the provider CLI"),
+            auth,
+            "{stderr}"
+        );
+
+        let view = repo.view();
+        let blocked = view["events"].as_array().unwrap().last().unwrap();
+        let code = if auth {
+            "review:auth-failed"
+        } else {
+            "review:non-zero-exit"
+        };
+        assert_eq!(blocked["review"]["failureCodes"], json!([code, code]));
+        assert_eq!(
+            blocked["review"]["failureDetails"][0],
+            json!({"code":code,"exitCode":1,"detail":detail})
+        );
+    }
+}
+
+#[test]
+fn reviewer_stderr_tail_is_bounded_sanitized_and_preferred_to_stdout() {
+    let repo = Repo::new(&["test"], "", None);
+    fs::write(
+        repo.root.join("stderr-fixture"),
+        format!("discarded prefix\n{}{}\x1b[31mlogin cache status 4012\0\x1b[0m\x1b]0;hidden\x07\u{202e} failed with sk-ant-fixture-secret-value\n", "earlier line\n".repeat(400), "🦀".repeat(175)),
+    )
+    .unwrap();
+    test_support::write_executable(
+        repo.root.join("bin/claude"),
+        r#"#!/bin/sh
+if [ -d /proc/self/fd ]; then test -p /proc/self/fd/2 || exit 97; fi
+exec 3>&2
+dd if=/dev/zero bs=65536 count=16 >&3 2>/dev/null || exit 98
+printf '\n' >&2
+cat "$RABI_REVIEW_FIXTURE/stderr-fixture" >&2
+printf 'not logged in\n'
+exit 8
+"#,
+    )
+    .unwrap();
+
+    let output = repo.review().output().unwrap();
+    assert!(output.stderr.is_empty());
+    decode(output, 4);
+    let view = repo.view();
+    let blocked = view["events"].as_array().unwrap().last().unwrap();
+    let diagnostic = &blocked["review"]["failureDetails"][0];
+    assert_eq!(diagnostic["code"], "review:non-zero-exit");
+    assert_eq!(diagnostic["exitCode"], 8);
+    let detail = diagnostic["detail"].as_str().unwrap();
+    assert!(detail.len() <= 500 && detail.starts_with('🦀'), "{detail}");
+    assert!(
+        detail.ends_with("login cache status 4012 failed with [redacted]"),
+        "{detail}"
+    );
+    assert!(!detail.contains(['\x1b', '\0', '\u{202e}']));
+    assert!(!detail.contains("hidden"));
+    assert!(!detail.contains("discarded prefix"));
+    assert!(!detail.contains("earlier line"));
+}
+
+#[test]
+fn reviewer_drops_partial_credentials_at_the_stderr_read_boundary() {
+    let clipped_credential = format!("Authorization: Bearer {}", "raw-tail-fixture-".repeat(300));
+    let clipped_key = format!(
+        "{}\n{}{}\n",
+        concat!("-----BEGIN RSA ", "PRIVATE", " KEY-----"),
+        "key-data-fixture\n".repeat(300),
+        concat!("-----END RSA ", "PRIVATE", " KEY-----")
+    );
+    for (prefix, following_line, detail) in [
+        (
+            clipped_credential.as_str(),
+            "\nProvider service unavailable\n",
+            Some("Provider service unavailable"),
+        ),
+        (clipped_credential.as_str(), "", None),
+        (
+            clipped_key.as_str(),
+            "Provider service unavailable\n",
+            Some("Provider service unavailable"),
+        ),
+    ] {
+        let repo = Repo::new(&["test"], "", None);
+        fs::write(
+            repo.root.join("stderr-fixture"),
+            format!("{prefix}{following_line}"),
+        )
+        .unwrap();
+        test_support::write_executable(
+            repo.root.join("bin/claude"),
+            "#!/bin/sh\ncat \"$RABI_REVIEW_FIXTURE/stderr-fixture\" >&2\nprintf 'must not use stdout\\n'\nexit 7\n",
+        )
+        .unwrap();
+
+        decode(repo.review().output().unwrap(), 4);
+        let view = repo.view();
+        let blocked = view["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            blocked["review"]["failureDetails"][0],
+            json!({"code":"review:non-zero-exit", "exitCode":7, "detail":detail})
+        );
+    }
+}
+
+#[test]
+fn codex_reviewer_error_can_use_the_answer_file() {
+    let repo = Repo::new(&["test"], "[review]\nprovider='codex'\n", None);
+    test_support::write_executable(
+        repo.root.join("bin/codex"),
+        r#"#!/bin/sh
+printf 'Not logged in\n'
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = --output-last-message ]; then
+    printf 'Answer-file diagnostic\n' > "$2"
+    exit 9
+  fi
+  shift
+done
+exit 99
+"#,
+    )
+    .unwrap();
+
+    decode(repo.review().output().unwrap(), 4);
+    let view = repo.view();
+    let blocked = view["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        blocked["review"]["failureDetails"][0],
+        json!({
+            "code":"review:non-zero-exit", "exitCode":9, "detail":"Answer-file diagnostic"
+        })
+    );
+}
+
+#[test]
+fn reviewer_launch_failure_records_the_spawn_error_without_exit_code() {
+    let repo = Repo::new(&["test"], "", None);
+    test_support::write_executable(repo.root.join("bin/claude"), "#!/dev/null\n").unwrap();
+    decode(repo.review().output().unwrap(), 4);
+    let view = repo.view();
+    let blocked = view["events"].as_array().unwrap().last().unwrap();
+    let diagnostic = &blocked["review"]["failureDetails"][0];
+    assert_eq!(diagnostic["code"], "review:launch-failed");
+    assert!(diagnostic["exitCode"].is_null());
+    assert!(diagnostic["detail"].as_str().unwrap().contains("os error"));
 }
 
 #[test]

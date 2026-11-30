@@ -1276,6 +1276,7 @@ fn task_advance(args: &[String]) -> Result<i32> {
                         visible_text(&report.reason),
                         item.exit_code
                     );
+                    report.print_review_failures();
                 } else if let Some(error) = &item.error {
                     outln!(
                         "Task {}: {} [exit {}]",
@@ -1334,6 +1335,7 @@ fn task_advance(args: &[String]) -> Result<i32> {
         if let Some(deleted) = report.remote_branch_deleted {
             outln!("Remote branch deleted: {deleted}");
         }
+        report.print_review_failures();
     }
     if report.exit_code != 0 {
         crate::output::failure(
@@ -1373,6 +1375,7 @@ fn task_review(args: &[String]) -> Result<i32> {
             report.budget.fix_budget,
             report.budget.fixes_remaining
         );
+        report.print_review_failures();
     }
     if report.exit_code != 0 {
         crate::output::failure(

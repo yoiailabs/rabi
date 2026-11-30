@@ -6,6 +6,12 @@
 
 - Use Codex for `rabi task classify --provider codex` or configure `[classifier]` in the primary checkout's `.rabi.toml` or the base policy. The `classifying` step of `task advance` uses the same settings when it needs a new assessment. Claude remains the default. Codex runs ephemerally in an empty directory with read-only, network and tool restrictions. Classification records identify the selected provider.
 
+### Fixed
+
+- Repository trust is stored in the user config directory so it can survive a restore that omits local state. Until the config trust file exists, rabi honors the legacy state file. The first trust write saves the updated records to config and leaves the legacy file untouched.
+- `rabi task advance` can clean up a merged task's existing, clean workspace when its branch is at the PR head verified as merged by GitHub, including when the last PR commit was pushed outside rabi before a squash merge.
+- `rabi task review`, `rabi task advance`, and `rabi task classify` report bounded provider failure details, including exit codes and a re-authentication hint for recognizable login failures.
+
 ## v8.2.3 (2026-11-18)
 
 ### Fixed

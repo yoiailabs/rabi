@@ -4765,7 +4765,7 @@ fn repository_env_untrusted_exec_warns_without_consuming_stdin_and_no_env_silenc
             assert!(!stderr.contains("private configured value"), "{stderr}");
         }
     }
-    assert!(!f.root.join("state/rabi/trust.toml").exists());
+    assert!(!f.root.join("config/rabi/trust.toml").exists());
 }
 
 #[test]
