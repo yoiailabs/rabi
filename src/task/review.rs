@@ -632,7 +632,8 @@ fn execute_inner(root: &Path, selector: Option<&str>, locked: bool) -> Result<ad
             );
         }
         let comments = comments(cwd, &repository, number)?;
-        let data = json!({"title": observed.title, "body":observed.body, "comments":comments.iter().map(|c| &c.body).collect::<Vec<_>>(), "diff":String::from_utf8_lossy(&diff)}).to_string();
+        let diff = String::from_utf8_lossy(&diff);
+        let data = json!({"title": observed.title, "body":observed.body, "comments":comments.iter().map(|c| &c.body).collect::<Vec<_>>(), "diff":diff}).to_string();
         let checkout = cwd.join("checkout");
         publisher.checkout(&checkout)?;
         if super::commit(&checkout, "HEAD")? != head {
@@ -641,11 +642,15 @@ fn execute_inner(root: &Path, selector: Option<&str>, locked: bool) -> Result<ad
             ));
         }
         let mut answer = None;
-        let mut failure_codes = Vec::new();
+        let mut failures = Vec::new();
         for _ in 0..2 {
             let (prompt, nonce) = prompt(&head, &base, &range.merge_base, &data);
-            match reviewer_provider::run(provider, &checkout, &prompt, config.model.as_deref())
-                .and_then(|text| parse(&text, &nonce, &head))
+            let input = super::provider_failure::Input {
+                prompt: &prompt,
+                diff: &diff,
+            };
+            match reviewer_provider::run(provider, &checkout, input, config.model.as_deref())
+                .and_then(|text| parse(&text, &nonce, &head).map_err(Into::into))
                 .and_then(|mut value| {
                     sanitize_answer(&mut value, &workspace);
                     validate(&value, &head)?;
@@ -655,23 +660,35 @@ fn execute_inner(root: &Path, selector: Option<&str>, locked: bool) -> Result<ad
                     answer = Some(value);
                     break;
                 }
-                Err("review:interrupted") => return Err(Error::Signaled("SIGINT".into())),
-                Err(code) => failure_codes.push(code),
+                Err(failure) if failure.code == "review:interrupted" => {
+                    return Err(Error::Signaled("SIGINT".into()));
+                }
+                Err(failure) => failures.push(failure),
             }
         }
         let Some(answer) = answer else {
+            let codes: Vec<_> = failures.iter().map(|failure| failure.code).collect();
+            let diagnostics: Vec<_> = failures
+                .iter()
+                .filter_map(|failure| failure.diagnostic.as_ref())
+                .collect();
+            let mut event = json!({"headSha":head,"failureCodes":codes});
+            if !diagnostics.is_empty() {
+                event["failureDetails"] = json!(diagnostics);
+            }
             store.advance_review_event(
                 &mut task,
                 TaskState::Blocked(BlockReason::ReviewInvalid),
                 "review_invalid",
-                Some(json!({"headSha":head,"failureCodes":failure_codes})),
+                Some(event),
             )?;
-            return Ok(advance::report(
-                &task,
-                "review_invalid",
-                Some(head),
-                REFUSED,
-            ));
+            let mut report = advance::report(&task, "review_invalid", Some(head), REFUSED);
+            report.review_failures = diagnostics
+                .into_iter()
+                .map(|failure| failure.describe(provider.binary()))
+                .collect();
+            report.review_failures.dedup();
+            return Ok(report);
         };
         let after = pull(cwd, &repository, number)?;
         if !consistent(&after, &task, number, &head, &base, &branch) {

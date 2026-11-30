@@ -1,7 +1,7 @@
 //! Deterministic committed checks and publication; agents never supply commands to GitHub.
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Read};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::{ffi::OsStrExt, fs::symlink, process::CommandExt};
 use std::path::Path;
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::boundary::{Boundary, Process, Signals};
+use super::boundary::{self, Boundary, Process, Signals};
 use super::store::{BlockReason, Store, Task, TaskState};
 use crate::error::{Error, Result, REFUSED};
 
@@ -75,7 +75,7 @@ fn precheck_value(text: Option<&str>) -> Result<Option<serde_json::Value>> {
 }
 
 /// Remove complete CSI and terminal string sequences, including OSC hyperlinks.
-fn strip_ansi(text: &str) -> String {
+pub(super) fn strip_ansi(text: &str) -> String {
     enum State {
         Text,
         Escape,
@@ -127,33 +127,38 @@ fn strip_ansi(text: &str) -> String {
 
 // Remove whole key blocks first: assignment redaction must not consume a BEGIN
 // header and leave the following lines of key material without a recognizable frame.
-fn redact_private_keys(text: &str) -> String {
+pub(super) fn redact_private_keys(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut remaining = text;
     while let Some(begin) = remaining.find("-----BEGIN ") {
         output.push_str(&remaining[..begin]);
         let tail = &remaining[begin..];
         let header = &tail["-----BEGIN ".len()..];
-        if let Some((kind, rest)) = header.split_once("-----") {
-            if kind.ends_with("PRIVATE KEY")
-                && kind.bytes().all(|c| c.is_ascii_uppercase() || c == b' ')
-            {
-                let end_marker = format!("-----END {kind}-----");
-                let header_len = tail.len() - rest.len();
-                let end = rest
-                    .find(&end_marker)
-                    .map(|end| header_len + end + end_marker.len())
-                    .unwrap_or(tail.len());
-                output.push_str("[redacted-private-key]");
-                remaining = &tail[end..];
-                continue;
-            }
+        if let Some((kind, rest)) = private_key_header(header) {
+            let end_marker = format!("-----END {kind}-----");
+            let header_len = tail.len() - rest.len();
+            let end = rest
+                .find(&end_marker)
+                .map(|end| header_len + end + end_marker.len())
+                .unwrap_or(tail.len());
+            output.push_str("[redacted-private-key]");
+            remaining = &tail[end..];
+            continue;
         }
         output.push_str("-----BEGIN ");
         remaining = header;
     }
     output.push_str(remaining);
     output
+}
+
+pub(super) fn private_key_header(text: &str) -> Option<(&str, &str)> {
+    let (kind, rest) = text.split_once("-----")?;
+    (kind.ends_with("PRIVATE KEY")
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte == b' '))
+    .then_some((kind, rest))
 }
 
 // Match recognizable credentials even when they are not inherited environment values.
@@ -168,6 +173,12 @@ fn redact_secret_patterns(text: &str) -> String {
         let github = ["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]
             .iter()
             .any(|prefix| tail.starts_with(prefix));
+        let provider_key = tail.starts_with("sk-")
+            && tail
+                .bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                .count()
+                >= 20;
         let aws = [
             "AKIA", "ASIA", "AIDA", "AROA", "ABIA", "ACCA", "AGPA", "AIPA", "ANPA", "ANVA", "APKA",
         ]
@@ -177,10 +188,12 @@ fn redact_secret_patterns(text: &str) -> String {
                 key.bytes()
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
             });
-        if boundary && (github || aws) {
+        if boundary && (github || aws || provider_key) {
             let end = tail
                 .bytes()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                .take_while(|c| {
+                    c.is_ascii_alphanumeric() || *c == b'_' || (provider_key && *c == b'-')
+                })
                 .count();
             output.push_str("[redacted]");
             offset += end;
@@ -265,6 +278,7 @@ pub(super) fn sanitized_text(bytes: &[u8], workspace: &Path) -> String {
         if (key.contains("TOKEN")
             || key.contains("SECRET")
             || key.contains("PASSWORD")
+            || key.ends_with("_API_KEY")
             || key == "HOME")
             && !value.is_empty()
         {
@@ -281,7 +295,14 @@ pub(super) fn sanitized_text(bytes: &[u8], workspace: &Path) -> String {
         .map(|part| {
             if part.contains("://") && part.contains('@') {
                 "[redacted-url] ".to_owned()
-            } else if part.trim_start_matches(['\'', '"', '(']).starts_with('/') {
+            } else if part
+                .trim_start_matches(['\'', '"', '`', '('])
+                .starts_with('/')
+                && !part
+                    .trim()
+                    .trim_matches(['\'', '"', '`', '(', ')', '.', ',', ':'])
+                    .eq_ignore_ascii_case("/login")
+            {
                 "[path] ".to_owned()
             } else {
                 part.to_owned()
@@ -291,7 +312,7 @@ pub(super) fn sanitized_text(bytes: &[u8], workspace: &Path) -> String {
     text
 }
 
-fn tail(text: &str, limit: usize) -> &str {
+pub(super) fn tail(text: &str, limit: usize) -> &str {
     let start = text.len().saturating_sub(limit);
     let start = (start..=text.len())
         .find(|i| text.is_char_boundary(*i))
@@ -416,46 +437,17 @@ struct Check {
     tail: Vec<u8>,
     reason: &'static str,
 }
-fn nonblocking(pipe: &impl AsRawFd) -> Result<()> {
-    // SAFETY: the pipe owns a live descriptor; fcntl only changes its status flags.
-    let flags = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0
-        || unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-    {
-        return Err(Error::msg("Cannot configure precheck output pipe"));
-    }
-    Ok(())
-}
-
-fn drain(pipe: &mut impl Read, tail: &mut VecDeque<u8>, mut budget: usize) -> Result<()> {
-    let mut buffer = [0; 4096];
-    while budget > 0 {
-        let limit = budget.min(buffer.len());
-        match pipe.read(&mut buffer[..limit]) {
-            Ok(0) => break,
-            Ok(count) => {
-                budget -= count;
-                tail.extend(&buffer[..count]);
-                let excess = tail.len().saturating_sub(TAIL);
-                tail.drain(..excess);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-            Err(_) => return Err(Error::msg("Cannot read precheck output")),
-        }
-    }
-    Ok(())
+fn drain(pipe: &mut impl Read, tail: &mut VecDeque<u8>, budget: usize) -> Result<()> {
+    boundary::drain_pipe_tail(pipe, tail, TAIL, budget)
+        .map_err(|_| Error::msg("Cannot read precheck output"))
 }
 
 fn drain_pending(pipe: &mut (impl Read + AsRawFd), tail: &mut VecDeque<u8>) -> Result<()> {
-    let mut pending: libc::c_int = 0;
-    // SAFETY: FIONREAD writes one int through the valid pointer for this live pipe.
-    if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut pending) } < 0 {
-        return Err(Error::msg("Cannot inspect pending precheck output"));
-    }
     // Snapshot a finite byte count. An escaped child may retain the descriptor
     // or keep writing; neither may hold publication open indefinitely.
-    drain(pipe, tail, pending.max(0) as usize)
+    let pending = boundary::pending_pipe_bytes(pipe)
+        .map_err(|_| Error::msg("Cannot inspect pending precheck output"))?;
+    drain(pipe, tail, pending)
 }
 
 fn check(workspace: &Path, script: &str, timeout: Duration) -> Result<Check> {
@@ -514,8 +506,9 @@ fn capture_tail(mut command: Command, timeout: Duration) -> Result<Check> {
         .stderr
         .take()
         .ok_or_else(|| Error::msg("Missing precheck stderr pipe"))?;
-    nonblocking(&stdout)?;
-    nonblocking(&stderr)?;
+    boundary::nonblocking(&stdout)
+        .and_then(|()| boundary::nonblocking(&stderr))
+        .map_err(|_| Error::msg("Cannot configure precheck output pipe"))?;
     let mut tail = VecDeque::with_capacity(TAIL);
     let started = Instant::now();
     let (code, reason) = loop {

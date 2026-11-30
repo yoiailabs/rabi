@@ -5,6 +5,7 @@
 ### Fixed
 
 - `rabi task advance` can clean up a merged task's existing, clean workspace when its branch is at the PR head verified as merged by GitHub, including when the last PR commit was pushed outside rabi before a squash merge.
+- `rabi task review`, `rabi task advance`, and `rabi task classify` report bounded provider failure details, including exit codes and a re-authentication hint for recognizable login failures.
 
 ## v8.2.3 (2026-11-18)
 

@@ -61,7 +61,16 @@ pub(crate) struct Report {
     #[serde(flatten)]
     pub budget: Budget,
     #[serde(skip)]
+    pub(super) review_failures: Vec<String>,
+    #[serde(skip)]
     pub exit_code: i32,
+}
+impl Report {
+    pub(crate) fn print_review_failures(&self) {
+        for failure in &self.review_failures {
+            crate::output::errln!("Reviewer failed: {}", crate::output::visible_text(failure));
+        }
+    }
 }
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +108,7 @@ pub(super) fn report(task: &Task, reason: &str, head: Option<String>, exit_code:
         remote_branch_deleted: task.advance.remote_branch_deleted,
         cleanup: task.advance.cleanup.clone(),
         budget: Budget::default(),
+        review_failures: Vec::new(),
         exit_code,
     }
 }

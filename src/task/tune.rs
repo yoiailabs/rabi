@@ -589,17 +589,26 @@ pub(crate) fn execute(root: &Path, since: &Option<DateTime<Utc>>, dry_run: bool)
         };
         let answer = match super::classifier_provider::run(
             super::classifier_provider::Provider::Claude,
+            root,
             &input,
             policy.classifier.model.as_deref(),
         ) {
             Ok(answer) => answer,
-            Err(
-                reason @ ("classifier:invalid-answer-encoding" | "classifier:answer-too-large"),
-            ) => {
-                failure = reason.to_owned();
+            Err(reason)
+                if matches!(
+                    reason.code,
+                    "classifier:invalid-answer-encoding" | "classifier:answer-too-large"
+                ) =>
+            {
+                failure = reason.code.to_owned();
                 continue;
             }
-            Err(reason) => return Err(Error::msg(format!("Tuning provider failed: {reason}"))),
+            Err(reason) => {
+                return Err(Error::msg(format!(
+                    "Tuning provider failed: {}",
+                    reason.code
+                )))
+            }
         };
         match validate(&answer, &documents, &evidence, root) {
             Ok(result) => {
