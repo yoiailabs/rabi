@@ -59,6 +59,10 @@ if [ "${0##*/}" = codex ]; then
           } > "$2"
           exit 1
           ;;
+        symlink)
+          ln -s "$RABI_CLASSIFIER_FIXTURE/answer" "$2"
+          exit 0
+          ;;
         *)
           printf 'success stderr marker\n' >&2
           cat "$RABI_CLASSIFIER_FIXTURE/answer" > "$2"
@@ -564,6 +568,25 @@ fn codex_invalid_and_uncertain_answers_stay_high() {
         );
         assert!(data["record"].get("failureDetail").is_none());
     }
+}
+
+#[test]
+fn codex_rejects_a_symlink_answer_after_successful_exit() {
+    let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
+    repo.use_fake_codex();
+    let data = envelope(
+        repo.classify_command("codex")
+            .env("RABI_CLASSIFIER_FIXTURE_MODE", "symlink")
+            .output()
+            .unwrap(),
+    )["data"]
+        .clone();
+    assert_eq!(data["tier"], "high");
+    assert_eq!(data["record"]["provider"], "codex");
+    assert!(data["reasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("classifier:missing-answer")));
 }
 
 #[test]

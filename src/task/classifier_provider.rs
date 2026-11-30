@@ -261,7 +261,7 @@ pub(super) fn run(
     // Kill any surviving descendants before reading a finalized answer.
     drop(process);
     let mut bytes = Vec::new();
-    File::open(answer)
+    provider_failure::open_answer(&answer)
         .map_err(|_| "classifier:missing-answer")?
         .take(ANSWER_BYTES + 1)
         .read_to_end(&mut bytes)
