@@ -399,10 +399,9 @@ impl Report {
             );
             outln!(
                 "Classifier provider: {}",
-                match record.provider {
-                    Some(classifier_provider::Provider::Claude) => "claude",
-                    None => "none",
-                }
+                record
+                    .provider
+                    .map_or("none", classifier_provider::Provider::name),
             );
             outln!("Uncertainty: {}", visible_text(&record.uncertainty));
             outln!("Recorded: {}", record.created_at);

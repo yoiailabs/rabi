@@ -15,6 +15,7 @@ pub struct RabiConfig {
     pub precheck: Option<Precheck>,
     pub factory: Factory,
     pub review: Review,
+    pub classifier: ProviderSettings,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -31,9 +32,11 @@ pub struct Precheck {
     pub timeout: Option<String>,
 }
 
+pub type Review = ProviderSettings;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Review {
+pub struct ProviderSettings {
     pub provider: Option<String>,
     pub model: Option<String>,
 }
@@ -126,22 +129,26 @@ pub(crate) fn parse_config(content: &str) -> Result<RabiConfig> {
             "Invalid factory.approval-timeout: expected a positive duration with s, m or h suffix",
         )
     })?;
-    if config
-        .review
-        .provider
-        .as_deref()
-        .is_some_and(|value| !matches!(value, "codex" | "claude"))
-    {
-        return Err(Error::msg(
-            "Invalid review.provider: expected codex or claude",
-        ));
-    }
-    if config.review.model.as_deref().is_some_and(|model| {
-        model.trim().is_empty() || model.starts_with('-') || model.contains('\0')
-    }) {
-        return Err(Error::msg(
-            "Invalid review.model: must be nonempty, contain no NUL and must not start with '-'",
-        ));
+    for (section, settings) in [
+        ("review", &config.review),
+        ("classifier", &config.classifier),
+    ] {
+        if settings
+            .provider
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "codex" | "claude"))
+        {
+            return Err(Error::msg(format!(
+                "Invalid {section}.provider: expected codex or claude",
+            )));
+        }
+        if settings.model.as_deref().is_some_and(|model| {
+            model.trim().is_empty() || model.starts_with('-') || model.contains('\0')
+        }) {
+            return Err(Error::msg(format!(
+                "Invalid {section}.model: must be nonempty, contain no NUL and must not start with '-'",
+            )));
+        }
     }
     Ok(config)
 }
@@ -151,30 +158,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reviewer_settings_are_optional_and_validated() {
-        assert_eq!(parse_config("").unwrap().review, Review::default());
-        for provider in ["codex", "claude"] {
-            let review = parse_config(&format!(
-                "[review]\nprovider='{provider}'\nmodel='model-name'"
-            ))
-            .unwrap()
-            .review;
-            assert_eq!(review.provider.as_deref(), Some(provider));
-            assert_eq!(review.model.as_deref(), Some("model-name"));
-        }
-        for declaration in [
-            "provider='cursor'",
-            "provider=1",
-            "model='--unsafe'",
-            "model=' '",
-            "model=1",
-            "model=\"a\\u0000b\"",
-            "unknown=true",
-        ] {
-            assert!(
-                parse_config(&format!("[review]\n{declaration}")).is_err(),
-                "{declaration}"
-            );
+    fn task_provider_settings_are_optional_and_validated() {
+        let config = parse_config("").unwrap();
+        assert_eq!(config.review, ProviderSettings::default());
+        assert_eq!(config.classifier, ProviderSettings::default());
+        for section in ["review", "classifier"] {
+            for provider in ["codex", "claude"] {
+                let config = parse_config(&format!(
+                    "[{section}]\nprovider='{provider}'\nmodel='model-name'"
+                ))
+                .unwrap();
+                let settings = if section == "review" {
+                    config.review
+                } else {
+                    config.classifier
+                };
+                assert_eq!(settings.provider.as_deref(), Some(provider));
+                assert_eq!(settings.model.as_deref(), Some("model-name"));
+            }
+            for declaration in [
+                "provider='cursor'",
+                "provider=1",
+                "model='--unsafe'",
+                "model=' '",
+                "model=1",
+                "model=\"a\\u0000b\"",
+                "unknown=true",
+            ] {
+                assert!(
+                    parse_config(&format!("[{section}]\n{declaration}")).is_err(),
+                    "[{section}] {declaration}"
+                );
+            }
         }
     }
 

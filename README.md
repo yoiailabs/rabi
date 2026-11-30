@@ -16,7 +16,7 @@ The installer verifies SHA-256 and installs to `~/.local/bin` without sudo. Linu
 
 ## Quick start
 
-Allow five minutes for setup; agent work and CI take longer. Use an existing GitHub clone with a locally available `main` base, Git 2.44+, authenticated Git and `gh`, and installed/logged-in Codex and Claude CLIs. Codex implements by default, Claude reviews by default and is the only classifier provider. Substitute your base branch and project checks below.
+Allow five minutes for setup, plus time for agent work and CI. Use an existing GitHub clone with a locally available `main` base, Git 2.44+, authenticated Git and `gh`, and an installed and authenticated CLI for each selected provider. The default flow uses Codex for implementation and Claude for review and classification. To use Codex for all three, set `provider = "codex"` under both `[review]` and `[classifier]` in the primary checkout's `.rabi.toml`. Substitute your base branch and project checks below. See [classifier settings](docs/configuration.md#task-classifier-settings).
 
 First, have a maintainer add `.rabi.toml` prechecks:
 

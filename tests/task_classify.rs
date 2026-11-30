@@ -22,6 +22,7 @@ if [ "${RABI_CLASSIFIER_FIXTURE_MODE:-}" = timeout ] || [ "${RABI_CLASSIFIER_FIX
   printf '%s\n' "$!" > "$RABI_CLASSIFIER_FIXTURE/descendant"
 fi
 printf 'launch\n' >> "$RABI_CLASSIFIER_FIXTURE/launches"
+printf '%s\n' "${0##*/}" > "$RABI_CLASSIFIER_FIXTURE/provider"
 printf '%s\000' "$@" > "$RABI_CLASSIFIER_FIXTURE/argv"
 env > "$RABI_CLASSIFIER_FIXTURE/env"
 pwd > "$RABI_CLASSIFIER_FIXTURE/cwd"
@@ -36,6 +37,17 @@ if [ "${RABI_CLASSIFIER_FIXTURE_MODE:-}" = failure ]; then
   exit 7
 fi
 if [ "${RABI_CLASSIFIER_FIXTURE_MODE:-}" = missing ]; then exit 0; fi
+if [ "${0##*/}" = codex ]; then
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --output-last-message ]; then
+      cat "$RABI_CLASSIFIER_FIXTURE/answer" > "$2"
+      printf 'Codex stdout is not the classifier answer\n'
+      exit 0
+    fi
+    shift
+  done
+  exit 8
+fi
 cat "$RABI_CLASSIFIER_FIXTURE/answer"
 "#;
 
@@ -146,6 +158,18 @@ impl Repo {
         envelope(self.classify_command(provider).output().unwrap())["data"].clone()
     }
 
+    fn use_fake_codex(&self) {
+        test_support::write_executable(self.root.join("bin/codex"), FAKE).unwrap();
+    }
+
+    fn argv(&self) -> Vec<String> {
+        fs::read_to_string(self.root.join("argv"))
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn record(&self) -> PathBuf {
         self.repo
             .join(".git/rabi/classifications")
@@ -186,6 +210,203 @@ fn classifier_reason(data: &Value) -> bool {
             .as_str()
             .is_some_and(|reason| reason.starts_with("classifier:"))
     })
+}
+
+#[test]
+fn codex_can_classify_when_selected_on_the_command_line() {
+    let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
+    repo.use_fake_codex();
+    let data = envelope(
+        repo.classify_command("codex")
+            .env("GH_TOKEN", "secret-fixture")
+            .env("SSH_AUTH_SOCK", "secret-fixture")
+            .env("RABI_WORKSPACE_PATH", &repo.repo)
+            .output()
+            .unwrap(),
+    )["data"]
+        .clone();
+    assert_eq!(data["tier"], "low");
+    assert_eq!(data["record"]["provider"], "codex");
+    let argv = repo.argv();
+    assert_eq!(argv.first().unwrap(), "exec");
+    assert_eq!(argv.last().unwrap(), "-");
+    for flag in [
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--output-last-message",
+    ] {
+        assert!(argv.iter().any(|arg| arg == flag), "{flag}: {argv:?}");
+    }
+    for pair in [
+        ["--sandbox", "read-only"],
+        ["-c", "approval_policy=\"never\""],
+        ["-c", "sandbox_workspace_write.network_access=false"],
+        ["-c", "web_search=\"disabled\""],
+        ["-c", "project_root_markers=[]"],
+        ["-c", "project_doc_max_bytes=0"],
+        ["-c", "allow_login_shell=false"],
+        ["-c", "shell_environment_policy.inherit=\"none\""],
+        ["-c", "shell_environment_policy.include_only=[]"],
+        ["-c", "shell_environment_policy.set={}"],
+        ["-c", "mcp_servers={}"],
+    ] {
+        assert!(argv.windows(2).any(|args| args == pair), "{pair:?}");
+    }
+    for feature in [
+        "shell_tool",
+        "unified_exec",
+        "shell_snapshot",
+        "view_image",
+        "image_generation",
+        "apps",
+        "browser_use",
+        "browser_use_external",
+        "browser_use_full_cdp_access",
+        "computer_use",
+        "standalone_web_search",
+        "tool_suggest",
+        "code_mode",
+        "hooks",
+        "plugins",
+        "multi_agent",
+        "multi_agent_v2",
+        "goals",
+        "sleep_tool",
+        "skill_search",
+    ] {
+        let setting = format!("features.{feature}=false");
+        assert!(
+            argv.windows(2).any(|args| args == ["-c", &setting]),
+            "{feature}"
+        );
+    }
+    assert!(!argv
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "resume" | "--resume" | "--add-dir")));
+    let env = fs::read_to_string(repo.root.join("env")).unwrap();
+    assert!(env.lines().any(|line| line == "RABI_AGENT=1"));
+    for name in ["GH_TOKEN", "SSH_AUTH_SOCK", "RABI_WORKSPACE_PATH"] {
+        assert!(!env
+            .lines()
+            .any(|line| line.starts_with(&format!("{name}="))));
+    }
+    for file in ["cwd-contents", "gh-contents"] {
+        assert_eq!(fs::read_to_string(repo.root.join(file)).unwrap(), "");
+    }
+    assert!(fs::read_to_string(repo.root.join("stdin"))
+        .unwrap()
+        .contains("You are a merge-risk classifier"));
+}
+
+#[test]
+fn provider_and_model_use_command_repository_and_policy_precedence() {
+    let codex_policy = "provider='codex'\nmodel='policy-codex'";
+    let claude_policy = "provider='claude'\nmodel='policy-claude'";
+    let implicit_claude_policy = "model='policy-claude'";
+    let codex_config = "[classifier]\nprovider='codex'";
+    let claude_config = "[classifier]\nprovider='claude'";
+    let model_config = "[classifier]\nmodel='repository --model'";
+    let claude_config_with_model = "[classifier]\nprovider='claude'\nmodel='repository --model'";
+    let review_config = "[review]\nprovider='codex'\nmodel='review-model'";
+    for (policy, repository, flag, expected_provider, expected_model) in [
+        ("", review_config, None, "claude", None),
+        (codex_policy, "", None, "codex", Some("policy-codex")),
+        (claude_policy, codex_config, None, "codex", None),
+        (codex_policy, claude_config, None, "claude", None),
+        (
+            codex_policy,
+            codex_config,
+            None,
+            "codex",
+            Some("policy-codex"),
+        ),
+        (
+            codex_policy,
+            model_config,
+            None,
+            "codex",
+            Some("repository --model"),
+        ),
+        (codex_policy, codex_config, Some("claude"), "claude", None),
+        (
+            codex_policy,
+            claude_config,
+            Some("codex"),
+            "codex",
+            Some("policy-codex"),
+        ),
+        (implicit_claude_policy, "", Some("codex"), "codex", None),
+        (
+            implicit_claude_policy,
+            claude_config_with_model,
+            Some("codex"),
+            "codex",
+            Some("repository --model"),
+        ),
+        (
+            implicit_claude_policy,
+            claude_config,
+            None,
+            "claude",
+            Some("policy-claude"),
+        ),
+    ] {
+        let repo = Repo::new(Some(&format!("{POLICY}{policy}")), Some(DOCUMENT));
+        repo.use_fake_codex();
+        repo.write(".rabi.toml", repository);
+        let mut command = repo.command(env!("CARGO_BIN_EXE_rabi"), &["task", "classify", "--json"]);
+        if let Some(provider) = flag {
+            command.args(["--provider", provider]);
+        }
+        let data = envelope(command.output().unwrap())["data"].clone();
+        let case = format!("policy={policy:?} repository={repository:?} flag={flag:?}");
+        assert_eq!(data["tier"], "low", "{case}");
+        assert_eq!(data["record"]["provider"], expected_provider, "{case}");
+        assert_eq!(
+            fs::read_to_string(repo.root.join("provider"))
+                .unwrap()
+                .trim_end(),
+            expected_provider,
+            "{case}"
+        );
+        let actual_models: Vec<_> = repo
+            .argv()
+            .into_iter()
+            .filter(|arg| arg.starts_with("--model"))
+            .collect();
+        assert_eq!(
+            actual_models,
+            expected_model
+                .map(|model| format!("--model={model}"))
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn invalid_repository_classifier_settings_fail_without_launching() {
+    let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
+    for (setting, diagnostic) in [
+        ("provider='cursor'", "Invalid classifier.provider"),
+        ("model='-invalid'", "Invalid classifier.model"),
+    ] {
+        repo.write(".rabi.toml", &format!("[classifier]\n{setting}\n"));
+        let output = repo.classify_command("claude").output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(diagnostic),
+            "{result}"
+        );
+        repo.assert_skipped();
+    }
 }
 
 #[test]
@@ -270,6 +491,41 @@ fn malformed_answers_uncertainty_and_provider_errors_escalate_with_success_exit(
     )
     .unwrap();
     assert_eq!(repo.classify("claude")["tier"], "low");
+}
+
+#[test]
+fn codex_failures_and_uncertain_answers_stay_high() {
+    let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
+    repo.use_fake_codex();
+    for (mode, answer, expected_reason) in [
+        ("failure", "", "classifier:non-zero-exit"),
+        ("missing", "", "classifier:missing-answer"),
+        ("", "invalid", "classifier:invalid-json"),
+        (
+            "",
+            r#"{"tier":"low","reasons":["Reason"],"uncertainty":"Needs context"}"#,
+            "classifier:uncertainty",
+        ),
+    ] {
+        fs::write(repo.root.join("answer"), answer).unwrap();
+        let data = envelope(
+            repo.classify_command("codex")
+                .env("RABI_CLASSIFIER_FIXTURE_MODE", mode)
+                .output()
+                .unwrap(),
+        )["data"]
+            .clone();
+        assert_eq!(data["tier"], "high");
+        assert_eq!(data["record"]["provider"], "codex");
+        assert!(
+            data["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(expected_reason)),
+            "{data}"
+        );
+        assert!(!data.to_string().contains("private diagnostic"));
+    }
 }
 
 #[test]
@@ -612,7 +868,6 @@ fn classify_usage_and_provider_default_follow_the_help_contract() {
     for args in [
         vec!["task", "classify", "a", "b"],
         vec!["task", "classify", "--base"],
-        vec!["task", "classify", "--provider", "codex"],
         vec!["task", "classify", "--provider", "cursor"],
         vec!["task", "classify", "--provider", "unknown"],
     ] {
@@ -644,6 +899,11 @@ fn explicit_path_rule_tiers_and_lower_kind_tiers_do_not_override_the_provider() 
 #[test]
 fn repository_and_workspace_selectors_classify_the_selected_checkout_head() {
     let repo = Repo::new(Some(POLICY), Some(DOCUMENT));
+    repo.use_fake_codex();
+    repo.write(
+        ".rabi.toml",
+        "[classifier]\nprovider='codex'\nmodel='primary-model'\n",
+    );
     let selected = repo.root.join("selected");
     repo.git(&[
         "worktree",
@@ -670,6 +930,11 @@ fn repository_and_workspace_selectors_classify_the_selected_checkout_head() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    fs::write(
+        selected.join(".rabi.toml"),
+        "[classifier]\nprovider='claude'\nmodel='workspace-model'\n",
+    )
+    .unwrap();
     let output = repo
         .command(
             env!("CARGO_BIN_EXE_rabi"),
@@ -687,6 +952,8 @@ fn repository_and_workspace_selectors_classify_the_selected_checkout_head() {
         .output()
         .unwrap();
     let data = envelope(output)["data"].clone();
+    assert_eq!(data["record"]["provider"], "codex");
+    assert!(repo.argv().iter().any(|arg| arg == "--model=primary-model"));
     let head = repo.git(&["rev-parse", "selected"]);
     assert_eq!(data["head"], head);
     assert_ne!(data["head"], repo.git(&["rev-parse", "HEAD"]));
@@ -703,7 +970,7 @@ fn repository_and_workspace_selectors_classify_the_selected_checkout_head() {
 
 #[test]
 fn unsupported_policy_providers_fail_policy_parsing_without_launching() {
-    for provider in ["codex", "cursor", "unknown"] {
+    for provider in ["cursor", "unknown"] {
         let policy = format!("{POLICY}provider='{provider}'\n");
         let repo = Repo::new(Some(&policy), Some(DOCUMENT));
         for args in [

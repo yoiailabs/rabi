@@ -3,6 +3,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::classifier_provider::Provider;
+
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -161,7 +163,17 @@ impl Policy {
 pub(crate) struct Classifier {
     pub doc: Option<String>,
     pub model: Option<String>,
-    pub provider: Option<super::classifier_provider::Provider>,
+    pub provider: Option<Provider>,
+}
+
+impl Classifier {
+    pub(super) fn model_for(&self, provider: Provider) -> Option<&str> {
+        if self.provider.unwrap_or_default() == provider {
+            self.model.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

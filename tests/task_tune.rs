@@ -228,6 +228,21 @@ exec '{}' "$@"
             .lines()
             .count()
     }
+    fn provider_args(&self) -> Vec<String> {
+        let mut paths = fs::read_dir(&self.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("claude-args.")
+            });
+        let path = paths.next().unwrap();
+        assert!(paths.next().is_none());
+        args(&path)
+    }
     fn tasks(&self) -> PathBuf {
         let repositories = self.root.join("state/rabi/repositories");
         fs::read_dir(repositories)
@@ -461,20 +476,7 @@ fn tune_dry_run_uses_standalone_classification_and_toolless_nonce_framed_provide
     assert_eq!(repo.calls(), 1);
     assert_eq!(inventory(&repo.repo), before);
     assert!(!repo.root.join("state").exists());
-    let provider_args = fs::read_dir(&repo.root)
-        .unwrap()
-        .filter_map(|entry| {
-            let path = entry.unwrap().path();
-            path.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with("claude-args.")
-                .then_some(path)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(provider_args.len(), 1);
-    let provider_args = args(&provider_args[0]);
+    let provider_args = repo.provider_args();
     for pair in [
         ["--tools", ""],
         ["--setting-sources", ""],
@@ -526,6 +528,28 @@ fn tune_dry_run_uses_standalone_classification_and_toolless_nonce_framed_provide
     assert!(body.contains(&format!("</{}>", &opening[1..])));
     assert!(body.contains(&evidence));
     repo.assert_no_gate_calls();
+}
+
+#[test]
+fn tune_keeps_claude_and_ignores_a_codex_classifier_model() {
+    let repo = Repo::new();
+    let policy = repo.repo.join(".rabi/policy.toml");
+    let contents = fs::read_to_string(&policy).unwrap();
+    fs::write(&policy, format!("{contents}provider='codex'\n")).unwrap();
+    repo.git(&["add", ".rabi/policy.toml"]);
+    repo.git(&["commit", "-m", "fixture classifier policy"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    let evidence = repo.classification();
+    let proposal = repo.proposal(&evidence);
+    repo.answer(&proposal);
+    let report = repo.json(&["task", "tune", "--dry-run", "--json"], 0);
+    assert_eq!(report["data"]["proposal"], proposal);
+    assert_eq!(repo.calls(), 1);
+    assert!(!repo
+        .provider_args()
+        .iter()
+        .any(|arg| arg.starts_with("--model")));
 }
 
 #[test]

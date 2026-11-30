@@ -120,7 +120,17 @@ case "$prompt" in
   *'You are a merge-risk classifier'*)
     printf 'classify\n' >> "$RABI_ADVANCE_FIXTURE/classifier-launches"
     if [ -f "$RABI_ADVANCE_FIXTURE/classifier-fails" ]; then exit 7; fi
-    if [ -f "$RABI_ADVANCE_FIXTURE/classifier-answer" ]; then cat "$RABI_ADVANCE_FIXTURE/classifier-answer"; else printf '{"tier":"low","reasons":["Complete fixture assessment"],"uncertainty":"none"}\n'; fi
+    if [ -f "$RABI_ADVANCE_FIXTURE/classifier-answer" ]; then
+      answer=$(cat "$RABI_ADVANCE_FIXTURE/classifier-answer")
+    else
+      answer='{"tier":"low","reasons":["Complete fixture assessment"],"uncertainty":"none"}'
+    fi
+    if [ "${0##*/}" = codex ]; then
+      while [ "$#" -gt 0 ] && [ "$1" != --output-last-message ]; do shift; done
+      printf '%s\n' "$answer" > "$2"
+    else
+      printf '%s\n' "$answer"
+    fi
     exit 0 ;;
   *'<rabi-review-output-'*)
     nonce=$(printf '%s\n' "$prompt" | sed -n 's/.*<rabi-review-output-\([^>]*\)>.*/\1/p' | head -1)
@@ -1771,6 +1781,49 @@ fn landing_reuses_matching_classification_without_another_provider() {
         fs::read_to_string(repo.root.join("classifier-launches")).unwrap(),
         "classify\n"
     );
+}
+
+#[test]
+fn landing_launches_codex_and_reuses_matching_codex_records() {
+    for reused in [false, true] {
+        let repo = Repo::landing("[merge]\nauto=['low']", Some("docs/change.md"));
+        if reused {
+            decode(
+                repo.command(&[
+                    "task",
+                    "classify",
+                    "--base",
+                    "main",
+                    "--provider",
+                    "codex",
+                    "--json",
+                ])
+                .current_dir(&repo.workspace)
+                .output()
+                .unwrap(),
+                0,
+            );
+        } else {
+            fs::write(
+                repo.repo.join(".rabi.toml"),
+                "[classifier]\nprovider='codex'\n",
+            )
+            .unwrap();
+        }
+        let report = decode(repo.advance().output().unwrap(), 0);
+        assert_eq!(report["data"]["state"]["name"], "merging");
+        let head = repo.git(&["rev-parse", "topic"]);
+        let path = repo
+            .repo
+            .join(".git/rabi/classifications")
+            .join(format!("{head}.json"));
+        let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(record["provider"], "codex");
+        assert_eq!(
+            fs::read_to_string(repo.root.join("classifier-launches")).unwrap(),
+            "classify\n"
+        );
+    }
 }
 
 #[test]

@@ -96,6 +96,17 @@ fn document(root: &Path, oid: Option<&str>) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+fn repository_settings(root: &Path) -> Result<crate::config::ProviderSettings> {
+    let _git = super::boundary::git_read_scope();
+    let (_, primary) = crate::git::list_worktrees_with_paths(root)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::msg("Cannot locate primary checkout"))?;
+    Ok(crate::config::load_config_for_execution(&primary, true)?
+        .unwrap_or_default()
+        .classifier)
+}
+
 pub(crate) fn inspect(
     root: &Path,
     base: Option<&str>,
@@ -141,15 +152,24 @@ pub(crate) fn inspect(
         if bytes.len() > DIFF_BYTES {
             Some(Err("classifier:diff-too-large"))
         } else if let Ok(diff) = std::str::from_utf8(&bytes) {
-            let provider = provider.or(policy.classifier.provider).unwrap_or_default();
+            let settings = repository_settings(root)?;
+            let configured_provider = settings
+                .provider
+                .as_deref()
+                .map(Provider::parse_cli)
+                .transpose()?;
+            let provider = provider
+                .or(configured_provider)
+                .or(policy.classifier.provider)
+                .unwrap_or_default();
+            let model = settings
+                .model
+                .as_deref()
+                .or(policy.classifier.model_for(provider));
             record.provider = Some(provider);
             Some(
-                classifier_provider::run(
-                    provider,
-                    &prompt(&doc, diff),
-                    policy.classifier.model.as_deref(),
-                )
-                .and_then(|answer| parse(&answer)),
+                classifier_provider::run(provider, &prompt(&doc, diff), model)
+                    .and_then(|answer| parse(&answer)),
             )
         } else {
             Some(Err("classifier:diff-encoding"))

@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::classifier_provider::{self, Provider};
 use super::policy::{Policy, Tier};
 use super::store::{Event, Store};
 use crate::error::{Error, Result, REFUSED};
@@ -577,6 +578,7 @@ pub(crate) fn execute(root: &Path, since: &Option<DateTime<Utc>>, dry_run: bool)
     let base_ref = super::default_branch(root)?;
     let base = super::commit(root, &base_ref)?;
     let policy = policy(root, &base)?;
+    let model = policy.classifier.model_for(Provider::Claude);
     let documents = documents(root, &base, &policy)?;
     let prompt = prompt(&documents, &evidence)?;
     let mut accepted = None;
@@ -587,11 +589,7 @@ pub(crate) fn execute(root: &Path, since: &Option<DateTime<Utc>>, dry_run: bool)
         } else {
             format!("{prompt}\nYour previous proposal was invalid. Return a fresh JSON object obeying the original contract.\n")
         };
-        let answer = match super::classifier_provider::run(
-            super::classifier_provider::Provider::Claude,
-            &input,
-            policy.classifier.model.as_deref(),
-        ) {
+        let answer = match classifier_provider::run(Provider::Claude, &input, model) {
             Ok(answer) => answer,
             Err(
                 reason @ ("classifier:invalid-answer-encoding" | "classifier:answer-too-large"),

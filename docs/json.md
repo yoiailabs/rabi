@@ -234,7 +234,7 @@ Only committed changes are classified; the working tree and index are not read. 
 | `headSha`, `baseSha`, `mergeBaseSha` | Full commit IDs used for assessment; the classified range is `mergeBaseSha..headSha`, with policy/document blobs read at `baseSha` |
 | `policyBlobSha`, `docBlobSha` | Base policy and document blob IDs, null when absent or unavailable |
 | `tier`, `floor`, `reasons`, `uncertainty` | Final tier, deterministic floor, nonempty explanations, and `none` or uncertainty text |
-| `provider` | `claude`; null when no provider is selected for launch |
+| `provider` | `claude` or `codex`. Null when no provider is selected for launch |
 | `createdAt` | UTC RFC 3339 assessment timestamp |
 
 The record lives at `<git-common-dir>/rabi/classifications/<head-sha>.json` and is replaced on rerun. It binds the assessment to the exact head, merge-base, and base policy/document blob IDs; a different base commit is compatible only when its PR merge-base and both blob IDs still match. Floors and high deterministic safeguards skip the provider; missing policy documents, oversized diffs, provider failures, malformed answers, and uncertainty escalate to high. These are successful verdicts with exit 0, `ok: true`, and a `classifier:*` reason where applicable. Provider stderr is never included. Git/policy errors retain risk's codes; record-write errors exit 1. See [commands](commands.md#task-classify).

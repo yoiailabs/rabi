@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Provider {
+    Codex,
     #[default]
     Claude,
 }
@@ -20,15 +21,17 @@ pub(crate) enum Provider {
 impl Provider {
     pub(super) fn parse_cli(value: &str) -> crate::error::Result<Self> {
         match value {
+            "codex" => Ok(Self::Codex),
             "claude" => Ok(Self::Claude),
             _ => Err(crate::error::Error::validation(
-                "Classifier provider must be claude",
+                "Classifier provider must be claude or codex",
             )),
         }
     }
 
-    fn binary(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
+            Self::Codex => "codex",
             Self::Claude => "claude",
         }
     }
@@ -36,6 +39,28 @@ impl Provider {
 
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ANSWER_BYTES: u64 = 64 * 1024;
+const CODEX_DISABLED_FEATURES: &[&str] = &[
+    "shell_tool",
+    "unified_exec",
+    "shell_snapshot",
+    "view_image",
+    "image_generation",
+    "apps",
+    "browser_use",
+    "browser_use_external",
+    "browser_use_full_cdp_access",
+    "computer_use",
+    "standalone_web_search",
+    "tool_suggest",
+    "code_mode",
+    "hooks",
+    "plugins",
+    "multi_agent",
+    "multi_agent_v2",
+    "goals",
+    "sleep_tool",
+    "skill_search",
+];
 type Failure = &'static str;
 
 struct Temporary(PathBuf);
@@ -58,9 +83,55 @@ impl Drop for Temporary {
     }
 }
 
-fn command(provider: Provider, binary: &Path, temporary: &Path, model: Option<&str>) -> Command {
+fn command(
+    provider: Provider,
+    binary: &Path,
+    temporary: &Path,
+    answer: &Path,
+    model: Option<&str>,
+) -> Command {
     let mut command = Command::new(binary);
     match provider {
+        Provider::Codex => {
+            command
+                .args([
+                    "exec",
+                    "--ignore-user-config",
+                    "--ignore-rules",
+                    "--sandbox",
+                    "read-only",
+                    "--skip-git-repo-check",
+                    "--ephemeral",
+                    "-c",
+                    "approval_policy=\"never\"",
+                    "-c",
+                    "sandbox_workspace_write.network_access=false",
+                    "-c",
+                    "web_search=\"disabled\"",
+                    "-c",
+                    "project_root_markers=[]",
+                    "-c",
+                    "project_doc_max_bytes=0",
+                    "-c",
+                    "allow_login_shell=false",
+                    "-c",
+                    "shell_environment_policy.inherit=\"none\"",
+                    "-c",
+                    "shell_environment_policy.include_only=[]",
+                    "-c",
+                    "shell_environment_policy.set={}",
+                    "-c",
+                    "mcp_servers={}",
+                    "--output-last-message",
+                ])
+                .arg(answer)
+                .stdout(Stdio::null());
+            // Codex rejects unknown --disable names. Config overrides remain
+            // compatible when a CLI version does not recognize a feature.
+            for feature in CODEX_DISABLED_FEATURES {
+                command.arg("-c").arg(format!("features.{feature}=false"));
+            }
+        }
         Provider::Claude => {
             command.args([
                 "-p",
@@ -86,6 +157,9 @@ fn command(provider: Provider, binary: &Path, temporary: &Path, model: Option<&s
     if let Some(model) = model {
         command.arg(format!("--model={model}"));
     }
+    if provider == Provider::Codex {
+        command.arg("-");
+    }
     let cwd = temporary.join("workspace");
     command
         .current_dir(&cwd)
@@ -109,20 +183,20 @@ pub(super) fn run(
     prompt: &str,
     model: Option<&str>,
 ) -> Result<String, Failure> {
-    let binary = crate::provider::resolve_binary_in(
-        std::env::var_os("PATH").as_deref(),
-        &[provider.binary()],
-    )
-    .ok_or("classifier:provider-not-found")?;
+    let binary =
+        crate::provider::resolve_binary_in(std::env::var_os("PATH").as_deref(), &[provider.name()])
+            .ok_or("classifier:provider-not-found")?;
     let boundary = Boundary::new().map_err(|_| "classifier:temporary-directory")?;
     let signals = Signals::install().map_err(|_| "classifier:signal-handler")?;
     let temporary = Temporary::new()?;
     let input = temporary.0.join("prompt.txt");
     fs::write(&input, prompt).map_err(|_| "classifier:prompt-write")?;
-    let mut command = command(provider, &binary, &temporary.0, model);
-    command.stdin(File::open(input).map_err(|_| "classifier:prompt-read")?);
     let answer = temporary.0.join("answer.json");
-    command.stdout(File::create(&answer).map_err(|_| "classifier:answer-write")?);
+    let mut command = command(provider, &binary, &temporary.0, &answer, model);
+    command.stdin(File::open(input).map_err(|_| "classifier:prompt-read")?);
+    if provider == Provider::Claude {
+        command.stdout(File::create(&answer).map_err(|_| "classifier:answer-write")?);
+    }
     boundary.prepare(&mut command);
     let process = Process(command.spawn().map_err(|_| "classifier:launch-failed")?);
     // Test-only override can shorten the deadline, never extend it or disable it.
