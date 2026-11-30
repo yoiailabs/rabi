@@ -297,6 +297,11 @@ set -eu
 for arg in "$@"; do
   case "$arg" in push|ls-remote|fetch) export GIT_CONFIG_GLOBAL="$RABI_ADVANCE_FIXTURE/transport.gitconfig" ;; esac
 done
+if [ -n "${{RABI_ADVANCE_RESTORE_WORKSPACE:-}}" ]; then
+  case " $* " in
+    *' worktree remove '*) mv "$RABI_ADVANCE_RESTORE_WORKSPACE" "$RABI_ADVANCE_WORKSPACE" ;;
+  esac
+fi
 exec '{}' "$@"
 "#,
             String::from_utf8(real_git.stdout)
@@ -2640,6 +2645,56 @@ fn merged_cleanup_retries_after_external_squash_merge_of_newer_head() {
     );
     assert!(!repo.workspace.exists());
     assert_eq!(repo.git(&["rev-parse", "refs/heads/topic"]), merged_head);
+}
+
+#[test]
+fn merged_cleanup_keeps_dirty_workspace_restored_during_orphan_removal() {
+    let repo = Repo::new(&["test"], "", None);
+    let merged_head = repo.git(&["rev-parse", "topic"]);
+    repo.edit(|task| {
+        task["state"] = json!({"name":"merged"});
+        task["advance"]["mergedHeadSha"] = json!(merged_head);
+    });
+
+    let parked = repo.root.join("parked-workspace");
+    let local_file = "local-work";
+    let local_contents = "uncommitted work\n";
+    fs::write(repo.workspace.join(local_file), local_contents).unwrap();
+    fs::rename(&repo.workspace, &parked).unwrap();
+    let registration = format!("worktree {}", repo.workspace.display());
+    let registered = || {
+        repo.git(&["worktree", "list", "--porcelain"])
+            .lines()
+            .any(|line| line == registration)
+    };
+    assert!(registered());
+
+    let restored = decode(
+        repo.advance()
+            .env("RABI_ADVANCE_RESTORE_WORKSPACE", &parked)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(restored["data"]["cleanup"]["outcome"], "kept", "{restored}");
+    assert_eq!(
+        fs::read_to_string(repo.workspace.join(local_file)).unwrap(),
+        local_contents
+    );
+    assert!(registered());
+
+    fs::rename(&repo.workspace, &parked).unwrap();
+    let missing = decode(repo.advance().output().unwrap(), 0);
+    assert_eq!(
+        missing["data"]["cleanup"]["reason"], "stale_workspace_record_removed",
+        "{missing}"
+    );
+    assert!(!registered());
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/topic"]), merged_head);
+    assert_eq!(
+        fs::read_to_string(parked.join(local_file)).unwrap(),
+        local_contents
+    );
 }
 
 #[test]
