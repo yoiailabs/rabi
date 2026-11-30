@@ -4,6 +4,7 @@ mod test_git;
 mod test_wait;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -254,6 +255,38 @@ fn trust_survives_losing_the_state_directory() {
         "trust grant disappeared after discarding state: {}",
         text(&listed.stdout)
     );
+}
+
+#[test]
+fn trust_can_be_revoked_after_grant_under_restrictive_umask() {
+    // Root can reopen a read-only lock file for writing.
+    if unsafe { libc::geteuid() } == 0 {
+        rabi::output::stderr(format_args!(
+            "skipping trust lock permission check as root\n"
+        ));
+        return;
+    }
+
+    let repo = Repo::new();
+    let path = trust_file(&repo);
+    fs::create_dir_all(path.parent().unwrap()).expect("config directory");
+    let mut add = repo.command(env!("CARGO_BIN_EXE_rabi"), &["trust", "add"]);
+    // Set the umask in the child so other tests keep their original umask.
+    unsafe {
+        add.pre_exec(|| {
+            libc::umask(0o200);
+            Ok(())
+        });
+    }
+    let added = add.output().expect("rabi trust add");
+    assert!(added.status.success(), "{}", text(&added.stderr));
+
+    let removed = repo.rabi(&["trust", "remove"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(text(&removed.stdout).contains("Removed trust"));
+    let listed = repo.rabi(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert_eq!(text(&listed.stdout), "No trusted repos");
 }
 
 #[test]

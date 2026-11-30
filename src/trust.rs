@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
@@ -288,17 +288,60 @@ fn update(body: impl FnOnce(&mut BTreeMap<String, String>) -> bool) -> Result<bo
 }
 
 fn lock_store(dir: &Path) -> io::Result<fs::File> {
-    let file = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(".trust.lock"))?;
-    if !file.metadata()?.is_file() {
+    let path = dir.join(".trust.lock");
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    // An existing lock may be owner-read-only due to the creator's umask.
+    let file = match options.open(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let created = options
+                .clone()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path);
+            match created {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    options.open(&path)?
+                }
+                result => result?,
+            }
+        }
+        result => result?,
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(io::Error::other("Trust lock is not a regular file"));
     }
-    file.lock()?;
-    Ok(file)
+    match file.lock() {
+        Ok(()) => Ok(file),
+        // Some filesystems, such as NFS, require write access for exclusive locks.
+        Err(error) if error.raw_os_error() == Some(libc::EBADF) => {
+            options.write(true);
+            let writable = match options.open(&path) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::PermissionDenied
+                        && metadata.mode() & 0o7777 == 0o400
+                        && metadata.nlink() == 1
+                        && metadata.uid() == unsafe { libc::geteuid() } =>
+                {
+                    // Restore the owner write bit masked out when this lock was created.
+                    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                    options.open(&path)?
+                }
+                result => result?,
+            };
+            let reopened = writable.metadata()?;
+            if reopened.dev() != metadata.dev() || reopened.ino() != metadata.ino() {
+                return Err(io::Error::other("Trust lock changed while being opened"));
+            }
+            writable.lock()?;
+            Ok(writable)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn is_trusted_root(git_root: &Path) -> Result<bool> {
