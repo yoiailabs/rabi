@@ -21083,7 +21083,7 @@ fn current_storage_ignores_unsupported_stores_without_changing_them() {
         }
     }
     assert!(repo.home.join(".config/rabi/config.toml").is_file());
-    assert!(repo.root.join("state/rabi/trust.toml").is_file());
+    assert!(repo.home.join(".config/rabi/trust.toml").is_file());
     assert_eq!(
         fs::read_dir(repo.root.join("state/rabi/repos"))
             .unwrap()
@@ -21149,8 +21149,8 @@ fn config_and_state_xdg_defaults_apply_to_reads_and_writes() {
         );
         run(&["trust", "add"]);
         assert!(config_base.join("rabi/config.toml").is_file());
-        assert!(state_base.join("rabi/trust.toml").is_file());
-        assert!(!state_base.join("rabi/repos").exists());
+        assert!(config_base.join("rabi/trust.toml").is_file());
+        assert!(!state_base.join("rabi").exists());
         assert!(!repo.repo.join("relative").exists());
     }
 }

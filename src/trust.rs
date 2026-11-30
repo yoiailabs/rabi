@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
@@ -144,7 +146,7 @@ pub fn blocks_gc(git_root: &Path, pre_remove: &[String], no_hooks: bool) -> Resu
 }
 
 pub fn list_trusted() -> Result<Vec<TrustedProject>> {
-    let records = load()?;
+    let (records, _) = load(&trust_path()?)?;
     Ok(records
         .into_iter()
         .map(|(path, trusted_at)| TrustedProject { path, trusted_at })
@@ -268,30 +270,41 @@ fn remember(git_root: &Path) -> Result<()> {
 }
 
 fn update(body: impl FnOnce(&mut BTreeMap<String, String>) -> bool) -> Result<bool> {
-    let path = crate::paths::state_dir()?.join("trust.toml");
-    update_at(&path, body)
-}
-
-fn update_at(
-    path: &Path,
-    body: impl FnOnce(&mut BTreeMap<String, String>) -> bool,
-) -> Result<bool> {
-    let Some(dir) = path.parent().map(Path::to_path_buf) else {
+    let path = trust_path()?;
+    let Some(dir) = path.parent() else {
         return Err(Error::msg(format!("Failed to write {}", path.display())));
     };
-    fs::create_dir_all(&dir)
+    fs::create_dir_all(dir)
         .map_err(|error| Error::msg(format!("Failed to write {}: {error}", path.display())))?;
-    let mut records = load_at(path)?;
+    // Serialize the read and atomic replacement so another writer cannot
+    // restore a legacy grant that was just removed during migration.
+    let _lock = lock_store(dir)
+        .map_err(|error| Error::msg(format!("Failed to lock {}: {error}", path.display())))?;
+    let (mut records, config_exists) = load(&path)?;
     let dirty = body(&mut records);
-    if dirty {
-        write_records(path, &records)?;
+    if dirty || !config_exists {
+        write_records(&path, &records)?;
     }
     Ok(dirty)
 }
 
+fn lock_store(dir: &Path) -> io::Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(".trust.lock"))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Trust lock is not a regular file"));
+    }
+    file.lock()?;
+    Ok(file)
+}
+
 pub(crate) fn is_trusted_root(git_root: &Path) -> Result<bool> {
     let path = common_dir_key(git_root)?;
-    let records = load()?;
+    let (records, _) = load(&trust_path()?)?;
     Ok(records.contains_key(&path.to_string_lossy().to_string()))
 }
 
@@ -300,21 +313,31 @@ pub fn common_dir_key(git_root: &Path) -> Result<PathBuf> {
 }
 
 fn trust_path() -> Result<PathBuf> {
-    Ok(state_dir()?.join("trust.toml"))
+    Ok(crate::paths::config_dir()?.join("trust.toml"))
 }
 
-fn state_dir() -> Result<PathBuf> {
-    crate::paths::state_dir()
+fn load(path: &Path) -> Result<(BTreeMap<String, String>, bool)> {
+    if let Some(records) = load_at(path)? {
+        return Ok((records, true));
+    }
+    if path.is_symlink() {
+        return Err(Error::msg(format!(
+            "Failed to read {}: symbolic link target does not exist",
+            path.display()
+        )));
+    }
+    // Without an absolute XDG_STATE_HOME or a HOME there is no legacy path.
+    let legacy = match crate::paths::state_dir() {
+        Ok(dir) => load_at(&dir.join("trust.toml"))?,
+        Err(_) => None,
+    };
+    Ok((legacy.unwrap_or_default(), false))
 }
 
-fn load() -> Result<BTreeMap<String, String>> {
-    load_at(&trust_path()?)
-}
-
-fn load_at(path: &Path) -> Result<BTreeMap<String, String>> {
+fn load_at(path: &Path) -> Result<Option<BTreeMap<String, String>>> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(Error::msg(format!(
                 "Failed to read {}: {error}",
@@ -322,7 +345,7 @@ fn load_at(path: &Path) -> Result<BTreeMap<String, String>> {
             )));
         }
     };
-    parse_store(path, &content)
+    parse_store(path, &content).map(Some)
 }
 
 fn write_records(path: &Path, records: &BTreeMap<String, String>) -> Result<()> {

@@ -15,6 +15,12 @@ When `workspace-root` is unset, `rabi create` places the new workspace at `$XDG_
 
 `config get KEY` and `config list` return effective values, including defaults. Add `--sources` to see `value`, `source` (`config`, `env`, or `default`), and `detail`. JSON stores those values under `data.config[KEY]`; without `--sources`, each entry is the value itself. `workspace-root` defaults to null (the XDG layout). The clone-root default chain stays `ghq.root` → `$GHQ_ROOT` → `~/ghq`, below user config. `sync.strategy` accepts `auto` (default), `rebase`, or `merge`; `sync.rewrite-published` is a boolean (default false). Sync flags override these user settings. Invalid policy values exit 2. Store them under `[sync]` in user config.toml; `.rabi.toml` rejects personal sync policy.
 
+## Repository trust storage
+
+Trust grants are stored in `$XDG_CONFIG_HOME/rabi/trust.toml`. If `XDG_CONFIG_HOME` is unset, empty, or relative, the path is `~/.config/rabi/trust.toml`. Each entry stores the canonical Git common directory as `path` and the grant time as `trustedAt`.
+
+While the config trust file is absent, rabi reads existing grants from `$XDG_STATE_HOME/rabi/trust.toml` (default `~/.local/state/rabi/trust.toml`, using the same XDG fallback rules). Listing or checking trust does not create a config trust file. The first `trust add`, `trust remove`, or accepted trust prompt applies the operation to the legacy grants and saves the result to config, even if a first removal finds no matching grant. The legacy file is never modified or deleted. While the config trust file exists, rabi uses it exclusively, even when it contains no grants.
+
 ## Repository execution environment
 
 Declare stable toolchain wiring in the **primary checkout's** `.rabi.toml`:

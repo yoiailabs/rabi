@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Repository trust is stored in the user config directory so it can survive a restore that omits local state. Until the config trust file exists, rabi honors the legacy state file. The first trust write saves the updated records to config and leaves the legacy file untouched.
+
 ## v8.2.3 (2026-11-18)
 
 ### Fixed

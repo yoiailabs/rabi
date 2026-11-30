@@ -643,6 +643,8 @@ List trusted repository common directories
 
 Usage: `rabi trust list [options]`
 
+Listing uses the same store as execution trust checks. See [repository trust storage](configuration.md#repository-trust-storage) for the config path, legacy fallback, and migration on write.
+
 ### rabi help
 
 Show command help or the complete machine-readable command contract
