@@ -278,6 +278,68 @@ fn absolute_config_override_works_without_a_legacy_location() {
 }
 
 #[test]
+fn legacy_trust_is_readable_without_a_config_location() {
+    let repo = Repo::new();
+    let key = common_dir(&repo);
+    let legacy = write_legacy_grant(&repo, &key);
+    let run = |args: &[&str]| {
+        repo.command(env!("CARGO_BIN_EXE_rabi"), args)
+            .env_remove("HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("GIT_CONFIG_GLOBAL", repo.home.join(".gitconfig"))
+            .output()
+            .expect("rabi")
+    };
+
+    let listed = run(&["trust", "list"]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert!(text(&listed.stdout).contains(&key));
+    let authorized = run(&["task", "advance", "--all"]);
+    assert!(authorized.status.success(), "{}", text(&authorized.stderr));
+    assert_eq!(text(&authorized.stdout), "No tasks to advance");
+
+    for operation in ["add", "remove"] {
+        let failed = run(&["trust", operation]);
+        assert_eq!(failed.status.code(), Some(1), "{}", text(&failed.stderr));
+        assert!(text(&failed.stderr).contains("HOME is not set"));
+    }
+    assert_eq!(
+        fs::read_to_string(legacy_trust_file(&repo)).unwrap(),
+        legacy
+    );
+    assert!(!trust_file(&repo).exists());
+
+    fs::remove_file(legacy_trust_file(&repo)).unwrap();
+    let refused = run(&["task", "advance", "--all"]);
+    assert_eq!(refused.status.code(), Some(4), "{}", text(&refused.stderr));
+    assert!(text(&refused.stderr).contains("requires repository trust"));
+}
+
+#[test]
+fn coinciding_xdg_locations_use_one_trust_store() {
+    let repo = Repo::new();
+    let key = common_dir(&repo);
+    write_legacy_grant(&repo, &key);
+    let config = repo.root.join("config");
+    std::os::unix::fs::symlink(repo.root.join("state"), &config).expect("config alias");
+    let run = |operation: &str| {
+        let output = repo
+            .command(env!("CARGO_BIN_EXE_rabi"), &["trust", operation])
+            .env("XDG_CONFIG_HOME", &config)
+            .output()
+            .expect("rabi");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+
+    assert!(run("list").contains(&key));
+    assert!(run("remove").contains("Removed trust"));
+    assert_eq!(run("list"), "No trusted repos");
+    assert!(run("add").contains(&key));
+    assert!(run("list").contains(&key));
+}
+
+#[test]
 fn legacy_grant_authorizes_hooks_until_removed() {
     let repo = Repo::new();
     let key = common_dir(&repo);

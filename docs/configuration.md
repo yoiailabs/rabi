@@ -19,7 +19,9 @@ When `workspace-root` is unset, `rabi create` places the new workspace at `$XDG_
 
 Trust grants are stored in `$XDG_CONFIG_HOME/rabi/trust.toml`. If `XDG_CONFIG_HOME` is unset, empty, or relative, the path is `~/.config/rabi/trust.toml`. Each entry stores the canonical Git common directory as `path` and the grant time as `trustedAt`.
 
-While the config trust file is absent, rabi reads existing grants from `$XDG_STATE_HOME/rabi/trust.toml` (default `~/.local/state/rabi/trust.toml`, using the same XDG fallback rules). Listing or checking trust does not create a config trust file. The first `trust add`, `trust remove`, or accepted trust prompt applies the operation to the legacy grants and saves the result to config, even if a first removal finds no matching grant. The legacy file is never modified or deleted. While the config trust file exists, rabi uses it exclusively, even when it contains no grants.
+While the config trust file is absent, rabi reads existing grants from `$XDG_STATE_HOME/rabi/trust.toml` (default `~/.local/state/rabi/trust.toml`, using the same XDG fallback rules). An absolute `XDG_STATE_HOME` also supports reads when rabi cannot derive a config path from `XDG_CONFIG_HOME` or `HOME`. Listing or checking trust does not create a config trust file.
+
+Trust writes require a config path. The first `trust add`, `trust remove`, or accepted trust prompt applies the operation to the legacy grants and saves the result to config, even if a first removal finds no matching grant. A separate legacy file is never modified or deleted. While the config trust file exists, rabi uses it exclusively, even when it contains no grants. If both XDG directories resolve to the same directory, their shared file serves as the current store.
 
 ## Repository execution environment
 
