@@ -22,7 +22,7 @@ jobs:
         with:
           toolchain: "1.99.1"
           components: rustfmt
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -35,7 +35,7 @@ jobs:
         with:
           toolchain: "1.99.1"
           components: clippy
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
@@ -47,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.99.1"
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
       - name: Install shells for smoke tests
         run: |
           sudo apt-get update
@@ -65,7 +65,7 @@ jobs:
         with:
           toolchain: "1.99.1"
           targets: x86_64-unknown-linux-musl
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926
         with:
           key: x86_64-unknown-linux-musl
       - name: Install shells for smoke tests
