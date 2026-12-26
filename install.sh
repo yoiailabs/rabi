@@ -1,8 +1,8 @@
 #!/bin/sh
-# Official rabi installer. Re-run to update; pin with RABI_VERSION for reproducibility.
-# RABI_RELEASE_BASE_URL and RABI_API_URL are overrides for testing/mirrors;
+# Official phantom installer. Re-run to update; pin with PHANTOM_VERSION for reproducibility.
+# PHANTOM_RELEASE_BASE_URL and PHANTOM_API_URL are overrides for testing/mirrors;
 # they accept https:// URLs and local file:// URLs (copied without HTTP).
-# RABI_ATTESTATION_TIMEOUT is a test-only positive integer deadline in seconds
+# PHANTOM_ATTESTATION_TIMEOUT is a test-only positive integer deadline in seconds
 # (default 120); invalid values are usage errors.
 # Requires curl (Alpine: apk add curl).
 set -eu
@@ -12,21 +12,21 @@ repo=yoiailabs/rabi
 usage() {
     cat <<'USAGE'
 Usage: sh install.sh [options]
-  --version TAG          Exact release tag, with or without v (RABI_VERSION)
-  --prerelease           Allow prereleases (RABI_PRERELEASE=1)
-  --install-dir DIR      Destination (RABI_INSTALL_DIR; default $HOME/.local/bin)
-  --verify-attestation   Require gh attestation verification (RABI_VERIFY_ATTESTATION=1)
+  --version TAG          Exact release tag, with or without v (PHANTOM_VERSION)
+  --prerelease           Allow prereleases (PHANTOM_PRERELEASE=1)
+  --install-dir DIR      Destination (PHANTOM_INSTALL_DIR; default $HOME/.local/bin)
+  --verify-attestation   Require gh attestation verification (PHANTOM_VERIFY_ATTESTATION=1)
   -h, --help             Show this help
 Re-run to update. Never prompts, uses sudo, or changes shell profiles.
 Requires curl (Alpine: apk add curl).
 USAGE
 }
 
-fail() { printf 'rabi installer: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'phantom installer: %s\n' "$*" >&2; exit 1; }
 failRelease() {
-    fail "$* This installer supports only rabi- archives. Install v7.0.0-alpha.9 or v7.0.0-alpha.8 with that release's own installer: https://github.com/$repo/releases/download/<TAG>/install.sh (replace <TAG> with the release tag); v7.0.0-alpha.7 and older have no installer."
+    fail "$* This installer supports only phantom-cli- archives. Use the matching release installer for rabi: https://github.com/$repo/releases/download/<TAG>/install.sh (replace <TAG> with the release tag). Old Phantom archives are not compatible."
 }
-usageError() { printf 'rabi installer: %s\n' "$*" >&2; exit 2; }
+usageError() { printf 'phantom installer: %s\n' "$*" >&2; exit 2; }
 progress() { printf '%s\n' "$*" >&2; }
 
 cleanup() {
@@ -189,7 +189,7 @@ resolveRelease() {
                 parse(child)
                 if(path=="" && draft=="false" && (pre=="true" || pre=="false")) {
                     ver=tag; sub(/^v/,"",ver)
-                    name="rabi-v" ver "-" platform ".tar.gz"
+                    name="phantom-cli-v" ver "-" platform ".tar.gz"
                     if(name in assets) {
                         if(pre=="true" && firstPre=="") firstPre=tag
                         if(chosen=="" && (pre=="false" || allow==1)) chosen=tag
@@ -219,10 +219,10 @@ resolveRelease() {
 }
 
 main() {
-    version=${RABI_VERSION-}
-    prerelease=${RABI_PRERELEASE-0}
-    verify=${RABI_VERIFY_ATTESTATION-0}
-    installDir=${RABI_INSTALL_DIR-}
+    version=${PHANTOM_VERSION-}
+    prerelease=${PHANTOM_PRERELEASE-0}
+    verify=${PHANTOM_VERIFY_ATTESTATION-0}
+    installDir=${PHANTOM_INSTALL_DIR-}
     while [ "$#" -gt 0 ]; do
         case $1 in
             --version|--install-dir)
@@ -237,19 +237,19 @@ main() {
             *) usageError "Unknown option: $1" ;;
         esac
     done
-    attestationTimeout=${RABI_ATTESTATION_TIMEOUT-120}
+    attestationTimeout=${PHANTOM_ATTESTATION_TIMEOUT-120}
     case $attestationTimeout in
-        ''|*[!0-9]*) usageError 'RABI_ATTESTATION_TIMEOUT must be a positive integer in seconds.' ;;
+        ''|*[!0-9]*) usageError 'PHANTOM_ATTESTATION_TIMEOUT must be a positive integer in seconds.' ;;
     esac
     [ "$attestationTimeout" -gt 0 ] 2>/dev/null ||
-        usageError 'RABI_ATTESTATION_TIMEOUT must be a positive integer in seconds.'
+        usageError 'PHANTOM_ATTESTATION_TIMEOUT must be a positive integer in seconds.'
     if [ -z "$installDir" ]; then
         [ -n "${HOME-}" ] || fail 'HOME is unset; pass --install-dir.'
         installDir=$HOME/.local/bin
     fi
     # Absolute paths also prevent option-like destinations being treated as flags.
     case $installDir in /*) ;; *) installDir=$PWD/$installDir ;; esac
-    target=$installDir/rabi
+    target=$installDir/phantom
     refuseManagedTarget
     tmp='' stageDir='' ghPid='' watchdogPid=''
     trap cleanup 0
@@ -257,7 +257,7 @@ main() {
     case $(uname -s) in Linux) os=linux ;; Darwin) os=darwin ;; *) os=unsupported ;; esac
     case $(uname -m) in x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) arch=unsupported ;; esac
     if [ "$os" = unsupported ] || [ "$arch" = unsupported ]; then
-        fail "Unsupported platform. See https://github.com/$repo/releases or use: cargo install --git https://github.com/$repo --tag ${version:-<tag>} --locked rabi"
+        fail "Unsupported platform. See https://github.com/$repo/releases or use: cargo install --git https://github.com/$repo --tag ${version:-<tag>} --locked phantom"
     fi
     command -v curl >/dev/null 2>&1 ||
         fail 'curl is required. Install it with your package manager (Alpine: apk add curl).'
@@ -267,30 +267,30 @@ main() {
     if [ "$verify" = 1 ]; then
         command -v gh >/dev/null 2>&1 || fail '--verify-attestation requires gh on PATH.'
     fi
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/rabi-install.XXXXXXXX") || fail 'Cannot create temporary directory.'
-    base=${RABI_RELEASE_BASE_URL:-https://github.com/$repo/releases/download}
-    api=${RABI_API_URL:-https://api.github.com/repos/$repo}
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/phantom-install.XXXXXXXX") || fail 'Cannot create temporary directory.'
+    base=${PHANTOM_RELEASE_BASE_URL:-https://github.com/$repo/releases/download}
+    api=${PHANTOM_API_URL:-https://api.github.com/repos/$repo}
     if [ -z "$version" ]; then
-        progress 'Resolving rabi release...'
+        progress 'Resolving phantom release...'
         download "${api%/}/releases?per_page=100" "$tmp/releases.json" api 2>/dev/null ||
-            fail 'GitHub API request failed. Pin RABI_VERSION or set GITHUB_TOKEN for API access.'
-        version=$(resolveRelease) || fail 'Invalid GitHub API response. Pin RABI_VERSION or set GITHUB_TOKEN.'
+            fail 'GitHub API request failed. Pin PHANTOM_VERSION or set GITHUB_TOKEN for API access.'
+        version=$(resolveRelease) || fail 'Invalid GitHub API response. Pin PHANTOM_VERSION or set GITHUB_TOKEN.'
         case $version in
             prerelease:*)
                 version=${version#prerelease:}
-                fail "No stable rabi release; newest prerelease is $version. Set RABI_VERSION=$version or pass --prerelease." ;;
-            '') failRelease 'No matching rabi release. Pin RABI_VERSION or use --prerelease.' ;;
+                fail "No stable phantom release; newest prerelease is $version. Set PHANTOM_VERSION=$version or pass --prerelease." ;;
+            '') failRelease 'No matching phantom release. Pin PHANTOM_VERSION or use --prerelease.' ;;
         esac
     fi
     ver=${version#v}
     # Tags must be safe URL/path components; do not interpret arbitrary API text.
     case $ver in ''|*[!A-Za-z0-9.+-]*) fail "Invalid release tag: $version" ;; esac
     tag=v$ver
-    progress "Downloading rabi $tag..."
+    progress "Downloading phantom $tag..."
     download "${base%/}/$tag/SHA256SUMS" "$tmp/SHA256SUMS" 2>/dev/null ||
         failRelease "Missing or unavailable SHA256SUMS for $tag; refusing an unverified release."
     # Compare the complete filename, accept only one well-formed standard entry.
-    archive=rabi-$tag-$os-$arch.tar.gz
+    archive=phantom-cli-$tag-$os-$arch.tar.gz
     expected=$(awk -v name="$archive" '
         substr($0,67)==name && substr($0,65,2)=="  " {
             hash=substr($0,1,64)
@@ -311,34 +311,34 @@ main() {
     fi
     # Extract only the expected root member, not arbitrary paths from the archive.
     mkdir "$tmp/extracted"
-    tar -xzf "$tmp/$archive" -C "$tmp/extracted" rabi 2>/dev/null || fail 'Archive is missing a regular rabi executable or cannot be extracted.'
-    binary=$tmp/extracted/rabi
+    tar -xzf "$tmp/$archive" -C "$tmp/extracted" phantom 2>/dev/null || fail 'Archive is missing a regular phantom executable or cannot be extracted.'
+    binary=$tmp/extracted/phantom
     if [ ! -f "$binary" ] || [ -L "$binary" ]; then
-        fail 'Archive must contain a regular rabi executable.'
+        fail 'Archive must contain a regular phantom executable.'
     fi
     chmod 755 "$binary"
-    reported=$("$binary" --version 2>/dev/null) || fail 'Downloaded rabi --version failed.'
+    reported=$("$binary" --version 2>/dev/null) || fail 'Downloaded phantom --version failed.'
     case $reported in
-        "rabi v$ver"|"rabi v$ver+"*|"rabi v$ver "*) ;;
-        *) fail "Downloaded rabi version does not match $tag." ;;
+        "phantom v$ver"|"phantom v$ver+"*|"phantom v$ver "*) ;;
+        *) fail "Downloaded phantom version does not match $tag." ;;
     esac
     refuseManagedTarget
     mkdir -p "$installDir" || fail "Cannot create install directory: $installDir"
     # A private staging directory avoids following pre-existing staging symlinks.
-    stageDir=$(mktemp -d "$installDir/.rabi.install.XXXXXXXX") || fail 'Cannot stage rabi in install directory.'
-    cp "$binary" "$stageDir/rabi"
-    chmod 755 "$stageDir/rabi"
+    stageDir=$(mktemp -d "$installDir/.phantom.install.XXXXXXXX") || fail 'Cannot stage phantom in install directory.'
+    cp "$binary" "$stageDir/phantom"
+    chmod 755 "$stageDir/phantom"
     refuseManagedTarget
-    mv -f "$stageDir/rabi" "$target" || fail "Cannot replace $target."
-    printf 'Installed rabi v%s to %s\n' "$ver" "$target"
+    mv -f "$stageDir/phantom" "$target" || fail "Cannot replace $target."
+    printf 'Installed phantom v%s to %s\n' "$ver" "$target"
     case :${PATH-}: in
         *:"$installDir":*) ;;
         *) quotedDir=$(printf '%s' "$installDir" | sed "s/'/'\\\\''/g")
            progress "Add to PATH: export PATH='$quotedDir':\"\$PATH\"" ;;
     esac
-    resolved=$(command -v rabi || :)
+    resolved=$(command -v phantom || :)
     if [ -n "$resolved" ] && [ "$resolved" != "$target" ]; then
-        progress "Warning: another rabi at $resolved shadows $target."
+        progress "Warning: another phantom at $resolved shadows $target."
     fi
 }
 

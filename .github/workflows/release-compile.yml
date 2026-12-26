@@ -216,7 +216,7 @@ jobs:
         if: matrix.asset_os == 'linux'
         shell: bash
         run: |
-          binary="target/${{ matrix.target }}/release/rabi"
+          binary="target/${{ matrix.target }}/release/phantom"
           description=$(file "$binary")
           echo "$description"
           if [[ "$description" != *"statically linked"* && "$description" != *"static-pie linked"* ]]; then
@@ -225,7 +225,7 @@ jobs:
           fi
           docker run --rm \
             --mount "type=bind,src=$PWD/target/${{ matrix.target }}/release,dst=/build,readonly" \
-            alpine:3.22 /build/rabi --version
+            alpine:3.22 /build/phantom --version
 
       # The archive name uses the version already committed in Cargo.toml.
       # Nothing in this workflow bumps that version.
@@ -233,8 +233,8 @@ jobs:
         shell: bash
         run: |
           version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          archive="rabi-v${version}-${{ matrix.asset_os }}-${{ matrix.asset_arch }}.tar.gz"
-          tar -C "target/${{ matrix.target }}/release" -czf "$archive" rabi
+          archive="phantom-cli-v${version}-${{ matrix.asset_os }}-${{ matrix.asset_arch }}.tar.gz"
+          tar -C "target/${{ matrix.target }}/release" -czf "$archive" phantom
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
 
       - name: Pass archive to finalize
@@ -274,10 +274,10 @@ jobs:
         run: |
           version=$(awk -F '"' '/^version = / { print $2; exit }' ../Cargo.toml)
           expected=(
-            "rabi-v${version}-darwin-arm64.tar.gz"
-            "rabi-v${version}-darwin-x64.tar.gz"
-            "rabi-v${version}-linux-arm64.tar.gz"
-            "rabi-v${version}-linux-x64.tar.gz"
+            "phantom-cli-v${version}-darwin-arm64.tar.gz"
+            "phantom-cli-v${version}-darwin-x64.tar.gz"
+            "phantom-cli-v${version}-linux-arm64.tar.gz"
+            "phantom-cli-v${version}-linux-x64.tar.gz"
           )
           # Compare the entire directory before adding installer/checksum files.
           if ! diff -u <(printf '%s\n' "${expected[@]}") \
@@ -317,9 +317,9 @@ jobs:
           mirror="$RUNNER_TEMP/mirror/v${version}"
           mkdir -p "$mirror"
           cp release-assets/* "$mirror/"
-          RABI_RELEASE_BASE_URL="file://$RUNNER_TEMP/mirror" RABI_INSTALL_DIR="$RUNNER_TEMP/bin" \
+          PHANTOM_RELEASE_BASE_URL="file://$RUNNER_TEMP/mirror" PHANTOM_INSTALL_DIR="$RUNNER_TEMP/bin" \
             sh release-assets/install.sh --version "v${version}" </dev/null
-          "$RUNNER_TEMP/bin/rabi" --version
+          "$RUNNER_TEMP/bin/phantom" --version
 
       - name: Summarize release build and asset digests
         if: github.event_name == 'workflow_dispatch'
@@ -337,7 +337,7 @@ jobs:
             printf -- '- Resolved build commit: %s\n- Workflow commit: %s\n\n' "$SHA" "$GITHUB_SHA"
             printf 'Artifact attestations name the main workflow commit. GitHub\047s immutable-release attestation binds the tag, commit and assets.\n\n'
             printf '```text\n'
-            sha256sum "rabi-v${VERSION}-"*.tar.gz install.sh SHA256SUMS | LC_ALL=C sort -k2
+            sha256sum "phantom-cli-v${VERSION}-"*.tar.gz install.sh SHA256SUMS | LC_ALL=C sort -k2
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -363,10 +363,10 @@ jobs:
           PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
         run: |
           expected=(
-            "rabi-v${VERSION}-darwin-arm64.tar.gz"
-            "rabi-v${VERSION}-darwin-x64.tar.gz"
-            "rabi-v${VERSION}-linux-arm64.tar.gz"
-            "rabi-v${VERSION}-linux-x64.tar.gz"
+            "phantom-cli-v${VERSION}-darwin-arm64.tar.gz"
+            "phantom-cli-v${VERSION}-darwin-x64.tar.gz"
+            "phantom-cli-v${VERSION}-linux-arm64.tar.gz"
+            "phantom-cli-v${VERSION}-linux-x64.tar.gz"
             install.sh
             SHA256SUMS
           )
@@ -425,10 +425,10 @@ jobs:
         run: |
           assets=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" | jq 'add')
           expected=(
-            "rabi-v${VERSION}-darwin-arm64.tar.gz"
-            "rabi-v${VERSION}-darwin-x64.tar.gz"
-            "rabi-v${VERSION}-linux-arm64.tar.gz"
-            "rabi-v${VERSION}-linux-x64.tar.gz"
+            "phantom-cli-v${VERSION}-darwin-arm64.tar.gz"
+            "phantom-cli-v${VERSION}-darwin-x64.tar.gz"
+            "phantom-cli-v${VERSION}-linux-arm64.tar.gz"
+            "phantom-cli-v${VERSION}-linux-x64.tar.gz"
             install.sh
             SHA256SUMS
           )

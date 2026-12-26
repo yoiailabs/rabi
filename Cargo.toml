@@ -1,36 +1,21 @@
 [package]
-name = "rabi"
+name = "phantom"
 version = "8.2.4"
 edition = "2021"
 rust-version = "1.89"
 publish = false
-description = "Isolated Git workspaces for parallel coding agents: local Git workspaces so many agents and humans can work independently in one repository"
+description = "Named workspaces with local notes for coding agents"
 keywords = ["git", "worktree", "workspace", "agents", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 license = "MIT"
 repository = "https://github.com/yoiailabs/rabi"
 
-[[bin]]
-name = "rabi"
-path = "src/main.rs"
-
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-ignore = "0.4"
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.11"
-terminal_size = "0.4"
+tempfile = "3"
 thiserror = "2"
-toml_edit = { version = "0.25.17", features = ["serde"] }
-unicode-segmentation = "1.12"
-uuid = { version = "1", features = ["v4"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[dev-dependencies]
-serde_json = "1"
 
 [profile.release]
 codegen-units = 1
