@@ -11,7 +11,13 @@ fn main() {
     for path in build_git::head_watch_paths(&cwd) {
         println!("cargo:rerun-if-changed={}", path.display());
     }
-    println!("cargo:rustc-env=RABI_GIT_SHA={}", git_sha());
+    let sha = git_sha();
+    let suffix = if sha.is_empty() {
+        String::new()
+    } else {
+        format!(" ({sha})")
+    };
+    println!("cargo:rustc-env=PHANTOM_BUILD={suffix}");
 }
 
 fn git_sha() -> String {
