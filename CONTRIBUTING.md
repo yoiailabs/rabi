@@ -1,7 +1,7 @@
 # Contributing to Phantom
 
 Build with the Rust version pinned in `rust-toolchain.toml` and Git 2.44+
-on macOS or Linux. Development targets `main` in `yoiailabs/rabi`.
+on macOS or Linux. Development targets `main` in `yoiailabs/phantom`.
 The executable and Cargo package are `phantom`.
 
 ```sh
@@ -46,7 +46,7 @@ This process applies to this repository. Use [REVIEW.md](REVIEW.md) for review o
 
 By default, automation may approve and merge low/medium changes after required CI is green, review passes, every finding has a response, and no Important remains unresolved; a maintainer is informed afterwards. Only the escalation conditions in [risk-tiers.md](risk-tiers.md) require high with `human_review: "yes"` and approval by a maintainer for the exact full HEAD SHA. A failed, incomplete, or uncertain assessment or review is high. Security issues and bugs must be fixed regardless of tier. A new HEAD requires reassessment, updated checks and review, and renewed approval for high.
 
-All merges use `--match-head-commit` with the verified full SHA. Approval recording, `rabi task merge`, and floors follow [risk-tiers.md](risk-tiers.md).
+All merges use `--match-head-commit` with the verified full SHA. See [risk-tiers.md](risk-tiers.md) for required checks and how to verify maintainer approval.
 
 ## Distribution boundaries
 
@@ -60,5 +60,5 @@ only a separate, explicitly authorized manual dispatch against a reviewed draft
 can publish. New archive names use `phantom-cli-v...` so the installer cannot
 mistake old `phantom-v...` or `rabi-v...` archives for this CLI. Keep checksums,
 attestations, draft identity and immutable-release checks intact. Never change
-an existing published release or tag. See the [historical release procedure](https://github.com/yoiailabs/rabi/blob/v8.2.4/CONTRIBUTING.md)
-for rabi. Its governance tooling is separate from Phantom's user commands.
+an existing published release or tag. See the [historical release procedure](https://github.com/yoiailabs/phantom/blob/v8.2.4/CONTRIBUTING.md)
+for rabi.

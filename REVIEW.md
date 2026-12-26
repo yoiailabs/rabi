@@ -1,6 +1,6 @@
 # Review guide
 
-This guide applies to the rabi repository. Read AGENTS.md, CLAUDE.md, the task and completion criteria, the diff, and check results. Review behavior and root causes, including guidance made inaccurate by the change. Apply the escalation conditions in [risk-tiers.md](risk-tiers.md) to the full change.
+This guide applies to the Phantom repository. Read AGENTS.md, CLAUDE.md, the task and completion criteria, the diff, and check results. Review behavior and root causes, including guidance made inaccurate by the change. Apply the escalation conditions in [risk-tiers.md](risk-tiers.md) to the full change.
 
 Low/medium changes may be approved and merged automatically after required CI and review pass, informing a maintainer afterwards. High requires approval by a maintainer for the exact HEAD SHA. Failed, incomplete, or uncertain assessment or review is high. Security issues and bugs must be fixed before merge at every tier; auto-approval never skips them.
 

@@ -2,11 +2,11 @@
 
 By default, every PR may be approved and merged automatically by automation once required CI is green and review passes for the current HEAD. A maintainer is informed afterwards.
 
-This default includes source code, documentation, policy and gate documents (`risk-tiers.md`, `CONTRIBUTING.md`, `REVIEW.md`, `AGENTS.md`, the PR template, and `.rabi/policy.toml`), repository hook/env configuration (`.rabi.toml`), and GitHub-only release changes (version bumps, tags, and GitHub Releases). These are not escalation reasons by themselves.
+This default includes source code, documentation, policy and gate documents (`risk-tiers.md`, `CONTRIBUTING.md`, `REVIEW.md`, `AGENTS.md`, and the PR template), repository hook/env configuration, and GitHub-only release changes (version bumps, tags, and GitHub Releases). These are not escalation reasons by themselves.
 
 Read the full proposed diff against its merge-base and relevant context. Escalate to **high** only when the change:
 
-- Can affect pay-as-you-go cost paid by the repository or project: GitHub Actions minutes, workflows, runners, CI configuration, infrastructure, or paid APIs or services that the project pays for. Running coding agents or provider sessions (for example Claude Code or Codex, via `rabi run` or `rabi task classify`) on the invoking user's own provider account is not a cost escalation by itself.
+- Can affect pay-as-you-go cost paid by the repository or project: GitHub Actions minutes, workflows, runners, CI configuration, infrastructure, or paid APIs or services that the project pays for. Running coding agents or provider sessions (for example Claude Code or Codex) on the invoking user's own provider account is not a cost escalation by itself.
 - Adds an integration with a new external service, network endpoint, or hosted service dependency. Existing GitHub/git usage is not new.
 - May add personal or confidential information: secrets, tokens, credentials, real names, personal emails, local absolute paths, hostnames, or private repository names.
 - Publishes to or writes to any external service other than GitHub.
@@ -33,10 +33,16 @@ uncertainty: "<remaining uncertainty or none>"
 assessed_sha: "<full git HEAD SHA>"
 ```
 
-`rabi task merge` merges `.rabi/policy.toml` `merge.auto` tiers without approval and requires a recorded maintainer approval for floors (the built-in `.github/**`, `.rabi/policy.toml`, and `.rabi.toml` floors, plus any listed in the policy). Path tiers are a coarse default; the written assessment decides whether a change is escalated. Rabi consumes its own event-bound earned review pass and matching assessment records during merge preflight. When those records are unavailable, run `rabi task merge --external-review` only after the [REVIEW.md](REVIEW.md) review passes and the written assessment finds no escalation condition, or after a maintainer approved an escalated change. A change under a floor that meets no escalation condition (for example, the PR template or `.rabi/policy.toml`) does not need maintainer approval; merge it with `gh pr merge --squash --match-head-commit <sha>` after the same gates, and say in the assessment why the floor does not escalate it.
+## Merge checks
+
+Use the policy on the base branch to assess the proposed change. For changes under `.github/` or to the policy itself, explain why the change does or does not meet an escalation condition. In particular, check whether changes to workflows could affect billed usage.
+
+Verify these GitHub checks on the exact PR head: `Rust fmt`, `Rust clippy`, `Rust test`, `Rust test (musl)`, `Installer (ubuntu-latest)` and `Installer (macos-latest)`. Also verify any applicable packaging checks and branch protection requirements. A missing check is not a pass.
+
+Once review, required checks and any required approval are complete, use `gh pr merge --squash --match-head-commit <sha>` with the verified full HEAD SHA for every tier.
 
 An assessment of uncommitted changes is provisional. Assess the final committed HEAD; a new HEAD requires reassessment and updated CI and review. Approval covers one full HEAD SHA, so high changes require renewed approval for a new HEAD.
 
 ## Merging escalated changes
 
-A maintainer approves the exact full HEAD SHA after the gates pass and records it with `rabi task approve`, run by an approver outside rabi-launched agents. Automation must not record approval: it must not unset `RABI_AGENT`, run `rabi task approve`, or post a `rabi/approval` status itself. Automation may only act on an approval already recorded for the exact current HEAD SHA, by running `rabi task merge --external-review` from a build of `main` or a release, never from the change being merged. All merges, including low and medium, use `--match-head-commit` with the verified full SHA.
+After the gates pass, the designated maintainer (`aku11i`) must personally approve the exact HEAD on the GitHub PR. Verify that the maintainer's latest decisive review is an undismissed `APPROVED` review for the current full HEAD SHA (`commit_id`). If approval is missing or cannot be verified, do not merge. Automation must never submit approval on the maintainer's behalf, create an approval status or bypass branch protections.

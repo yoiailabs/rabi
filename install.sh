@@ -7,7 +7,7 @@
 # Requires curl (Alpine: apk add curl).
 set -eu
 
-repo=yoiailabs/rabi
+repo=yoiailabs/phantom
 
 usage() {
     cat <<'USAGE'

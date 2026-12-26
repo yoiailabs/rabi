@@ -12,6 +12,8 @@
   old CLI/JSON/config contracts and shell integration. No compatibility alias or
   automatic data migration. Use the matching rabi binary for old workspaces.
   Old releases and installer assets are not Phantom builds.
+- Point installer downloads and attestation checks at `yoiailabs/phantom`
+  following the repository rename.
 
 ## v8.2.4 (2026-11-30)
 
@@ -79,7 +81,7 @@
 
 ## v8.0.0 (2026-11-14)
 
-See [Upgrading to v8](https://github.com/yoiailabs/rabi/blob/v8.2.4/docs/upgrading-to-v8.md) for migration steps and the [v8.0.0 release notes](https://github.com/yoiailabs/rabi/blob/v8.2.4/docs/release-notes/v8.0.0.md).
+See [Upgrading to v8](https://github.com/yoiailabs/phantom/blob/v8.2.4/docs/upgrading-to-v8.md) for migration steps and the [v8.0.0 release notes](https://github.com/yoiailabs/phantom/blob/v8.2.4/docs/release-notes/v8.0.0.md).
 
 ### Added
 
@@ -165,7 +167,7 @@ See [Upgrading to v8](https://github.com/yoiailabs/rabi/blob/v8.2.4/docs/upgradi
 
 ### Added
 
-- Added an installable rabi usage skill at `skills/rabi/` for Codex, Claude Code, and Cursor. Install it with `npx skills add yoiailabs/rabi --skill rabi -a codex -a claude-code -a cursor -g -y` and update it with `npx skills update rabi`; see [README.md](https://github.com/yoiailabs/rabi/blob/v8.2.4/README.md#agent-skill). Install the rabi binary separately. (#912)
+- Added an installable rabi usage skill at `skills/rabi/` for Codex, Claude Code, and Cursor. Install it with `npx skills add yoiailabs/rabi --skill rabi -a codex -a claude-code -a cursor -g -y` and update it with `npx skills update rabi`; see [README.md](https://github.com/yoiailabs/phantom/blob/v8.2.4/README.md#agent-skill). Install the rabi binary separately. (#912)
 
 ### Fixed
 
@@ -246,7 +248,7 @@ This release redesigns the Rust `mabo` CLI around workspaces. Update scripts wri
 
 ### Migration from alpha.6
 
-`B` marks an incompatible change. “Migrated” describes automatic state/config migration; “new” is additive. Unchanged flags listed under a renamed command still require changing the command name. See [README.md](https://github.com/yoiailabs/rabi/blob/v8.2.4/README.md) for current examples and the full JSON contract.
+`B` marks an incompatible change. “Migrated” describes automatic state/config migration; “new” is additive. Unchanged flags listed under a renamed command still require changing the command name. See [README.md](https://github.com/yoiailabs/phantom/blob/v8.2.4/README.md) for current examples and the full JSON contract.
 
 | Old (alpha.6) | New | Breaking |
 |---|---|---|

@@ -8,9 +8,9 @@ uses Git worktrees underneath; it does not launch agents, open PRs or merge code
 
 ## Build from source
 
-This is an **unreleased** rebuild. Published rabi binaries and older Phantom
-packages are different tools. Use Git 2.44+ and Rust (pinned in
-`rust-toolchain.toml`) on macOS or Linux. From this checkout:
+This version of Phantom is **unreleased**. Build it from source on macOS or
+Linux with Git 2.44+ and the Rust version pinned in `rust-toolchain.toml`.
+From this checkout:
 
 ```sh
 cargo build --locked
@@ -80,8 +80,4 @@ This writes the bundled CLI manual to `~/.agents/skills/phantom/SKILL.md`.
 Use `phantom skill install --dir "$HOME/.claude/skills"` for a different
 skills directory. No agent login, GitHub account or download is required.
 
-## Transition from rabi
-
-The `phantom` CLI does not import, modify or remove rabi's records. Finish
-older tasks with the matching [rabi version](https://github.com/yoiailabs/rabi/tree/v8.2.4).
 See the [changelog](CHANGELOG.md), [contributing guide](CONTRIBUTING.md) and [MIT license](LICENSE).
