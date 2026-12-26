@@ -11,7 +11,7 @@
 
 ## Risk
 
-Replace every placeholder with the risk assessment of the current committed HEAD; see [risk-tiers.md](https://github.com/yoiailabs/rabi/blob/main/risk-tiers.md). Judge behavioral and security substance, not touched paths; name the changed behavior and supporting evidence in `reason`. Keep all six keys and quote `human_review` as a string.
+Replace every placeholder with the risk assessment of the current committed HEAD; see [risk-tiers.md](https://github.com/yoiailabs/phantom/blob/main/risk-tiers.md). Judge behavioral and security substance, not touched paths; name the changed behavior and supporting evidence in `reason`. Keep all six keys and quote `human_review` as a string.
 
 ```yaml
 tier: <low|medium|high>
@@ -24,8 +24,8 @@ assessed_sha: "<full git HEAD SHA>"
 ```
 
 - Low/medium requires `human_review: "no"`: automation may approve and merge after required CI is green, review passes, every finding has a response, and no Important remains unresolved. A maintainer is informed afterwards.
-- High requires `human_review: "yes"`: a maintainer must approve this exact full HEAD SHA for the escalation conditions in [risk-tiers.md](https://github.com/yoiailabs/rabi/blob/main/risk-tiers.md), including failed, incomplete, or uncertain assessment or review.
-- Approval recording, `rabi task merge`, and floors follow [risk-tiers.md](https://github.com/yoiailabs/rabi/blob/main/risk-tiers.md).
+- High requires `human_review: "yes"`: a maintainer must approve this exact full HEAD SHA for the escalation conditions in [risk-tiers.md](https://github.com/yoiailabs/phantom/blob/main/risk-tiers.md), including failed, incomplete, or uncertain assessment or review.
+- Verify required checks and any maintainer approval as described in [risk-tiers.md](https://github.com/yoiailabs/phantom/blob/main/risk-tiers.md).
 - Security issues and bugs must be fixed before merge at every tier. All merges use `gh pr merge --squash --match-head-commit <sha>` with the verified full SHA.
 - Approval covers one SHA; a new HEAD requires reassessment and renewed approval for high risk.
 

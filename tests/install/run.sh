@@ -167,7 +167,7 @@ cp "$HOME/.local/bin/phantom" "$root/before"
 for legacyTag in 8.2.4 7.0.0-alpha.9 7.0.0-alpha.8 6.3.2; do
     runFail 1 "Missing, duplicate, or invalid SHA256SUMS line for phantom-cli-v$legacyTag-linux-x64.tar.gz." --version "$legacyTag"
     contains "$root/stderr" "Use the matching release installer for rabi:"
-    contains "$root/stderr" 'https://github.com/yoiailabs/rabi/releases/download/<TAG>/install.sh'
+    contains "$root/stderr" 'https://github.com/yoiailabs/phantom/releases/download/<TAG>/install.sh'
     contains "$root/stderr" 'Old Phantom archives are not compatible.'
     unchanged
 done
@@ -219,7 +219,7 @@ for option in '' --prerelease; do
     if [ -n "$option" ]; then runFail 1 'No matching phantom release.' "$option"
     else runFail 1 'No matching phantom release.'; fi
     contains "$root/stderr" "Use the matching release installer for rabi:"
-    contains "$root/stderr" 'https://github.com/yoiailabs/rabi/releases/download/<TAG>/install.sh'
+    contains "$root/stderr" 'https://github.com/yoiailabs/phantom/releases/download/<TAG>/install.sh'
     unchanged
 done
 cat > "$root/api/releases?per_page=100" <<'JSON'
@@ -389,7 +389,7 @@ noAttestationProcesses
 runFail 1 'Attestation verification failed' --version 7.0.0-alpha.10 --verify-attestation
 unchanged
 noAttestationProcesses
-[ "$(sed -n '5p' "$root/gh-args")" = yoiailabs/rabi ] || fail 'Wrong gh repo for alpha.10'
+[ "$(sed -n '5p' "$root/gh-args")" = yoiailabs/phantom ] || fail 'Wrong gh repo for alpha.10'
 export TEST_GH_STATUS=0 PHANTOM_VERIFY_ATTESTATION=1
 run 0 --version 7.0.0
 assertVersion 7.0.0 "$HOME/.local/bin"
@@ -398,7 +398,7 @@ noAttestationProcesses
 [ "$(sed -n '2p' "$root/gh-args")" = verify ] || fail 'Wrong gh subcommand'
 contains "$root/gh-args" '/phantom-cli-v7.0.0-linux-x64.tar.gz'
 [ "$(sed -n '4p' "$root/gh-args")" = --repo ] || fail 'Wrong gh repo flag'
-[ "$(sed -n '5p' "$root/gh-args")" = yoiailabs/rabi ] || fail 'Wrong gh repo'
+[ "$(sed -n '5p' "$root/gh-args")" = yoiailabs/phantom ] || fail 'Wrong gh repo'
 [ "$(wc -l < "$root/gh-args" | tr -d ' ')" = 5 ] || fail 'Unexpected gh arguments'
 unset PHANTOM_VERIFY_ATTESTATION
 # Capture stdout in a pipe as well as piping the script source: an uncancelled
@@ -484,8 +484,8 @@ for pair in 'Linux amd64' 'Linux aarch64' 'Darwin arm64' 'Darwin x86_64'; do
 done
 export TEST_OS=FreeBSD TEST_ARCH=x86_64
 runFail 1 'Unsupported platform' --version 7.0.0
-contains "$root/stderr" 'https://github.com/yoiailabs/rabi/releases'
-contains "$root/stderr" 'cargo install --git https://github.com/yoiailabs/rabi --tag 7.0.0 --locked phantom'
+contains "$root/stderr" 'https://github.com/yoiailabs/phantom/releases'
+contains "$root/stderr" 'cargo install --git https://github.com/yoiailabs/phantom --tag 7.0.0 --locked phantom'
 export TEST_OS=Linux TEST_ARCH=riscv64
 runFail 1 'Unsupported platform' --version 7.0.0
 unset TEST_OS TEST_ARCH
@@ -571,11 +571,11 @@ done
 [ "$redirectSafe:$tls" = yes:yes ] || exit 94
 [ "$connectTimeout:$speedLimit:$speedTime:$maxTime" = yes:yes:yes:yes ] || exit 97
 case $url in
-    'https://mirror.invalid/api/releases?per_page=100'|'https://api.github.com/repos/yoiailabs/rabi/releases?per_page=100')
+    'https://mirror.invalid/api/releases?per_page=100'|'https://api.github.com/repos/yoiailabs/phantom/releases?per_page=100')
         kind=api
         [ "$auth" = yes ] || exit 95
         source=$TEST_ROOT/api/releases?per_page=100 ;;
-    https://mirror.invalid/download/*|https://github.com/yoiailabs/rabi/releases/download/*)
+    https://mirror.invalid/download/*|https://github.com/yoiailabs/phantom/releases/download/*)
         kind=asset
         [ "$auth" = no ] || exit 95
         source=$TEST_ROOT/releases/${url#*/download/} ;;
@@ -606,7 +606,7 @@ curl asset auth=no phantom-cli-v7.1.0-linux-x64.tar.gz" ] || fail 'Incorrect HTT
 run 0 --version 7.0.0
 [ "$(cat "$root/http-log")" = "curl asset auth=no SHA256SUMS
 curl asset auth=no phantom-cli-v7.0.0-linux-x64.tar.gz" ] || fail 'Pinned install called API or downloaded archive before checksums'
-# Default API and release URLs use the transferred repository too.
+# Default API and release URLs use the renamed repository too.
 unset PHANTOM_RELEASE_BASE_URL PHANTOM_API_URL
 : > "$root/http-log"
 run 0
@@ -619,7 +619,7 @@ cp "$HOME/.local/bin/phantom" "$root/before"
 for legacyTag in 8.2.4 7.0.0-alpha.9 7.0.0-alpha.8 6.3.2; do
     : > "$root/http-log"
     runFail 1 "Use the matching release installer for rabi:" --version "$legacyTag"
-    contains "$root/stderr" 'https://github.com/yoiailabs/rabi/releases/download/<TAG>/install.sh'
+    contains "$root/stderr" 'https://github.com/yoiailabs/phantom/releases/download/<TAG>/install.sh'
     unchanged
     [ "$(cat "$root/http-log")" = 'curl asset auth=no SHA256SUMS' ] || fail 'Downloaded a legacy archive'
 done

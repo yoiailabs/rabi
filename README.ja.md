@@ -6,7 +6,7 @@
 
 ## ソースからビルド
 
-この新しい実装は**未リリース**です。公開済みの rabi や旧 Phantom とは別のツールです。macOS または Linux で Git 2.44 以降と Rust（`rust-toolchain.toml` で指定）を用意し、このリポジトリで次を実行します。
+このバージョンの Phantom は**未リリース**です。macOS または Linux で Git 2.44 以降と `rust-toolchain.toml` で指定されたバージョンの Rust を用意し、このリポジトリで次を実行します。
 
 ```sh
 cargo build --locked
@@ -65,7 +65,4 @@ phantom skill install
 
 CLI の使い方をまとめた同梱の説明書を `~/.agents/skills/phantom/SKILL.md` に書き出します。別のスキルディレクトリを使う場合は `phantom skill install --dir "$HOME/.claude/skills"` のように指定します。エージェントへのログイン、GitHub アカウント、追加のダウンロードは不要です。
 
-## rabi からの移行
-
-`phantom` は rabi の記録を取り込んだり、書き換えたり、削除したりしません。以前のタスクには対応する [rabi のバージョン](https://github.com/yoiailabs/rabi/tree/v8.2.4)を使ってください。
 [変更履歴](CHANGELOG.md) · [開発ガイド](CONTRIBUTING.md) · [MIT ライセンス](LICENSE)
